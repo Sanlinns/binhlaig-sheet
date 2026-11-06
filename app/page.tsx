@@ -182,6 +182,54 @@ function readWorkbook(text: string): Sheet[] {
 
 const defaultColumnWidth = 110
 const defaultRowHeight = 32
+const importSizeError = 'ဖိုင်တွင် A–Z ကော်လံ ၂၆ ခု သို့မဟုတ် အတန်း ၁၀၀ ထက် ပိုနေပါသည်။'
+
+function addImportedCell(cells: Cells, row: number, column: number, value: string) {
+  if (!value) return
+  if (row > rows.length || column > columns.length) throw new RangeError(importSizeError)
+  cells[columns[column - 1] + row] = value
+}
+
+function readCsv(source: string, name: string): Sheet[] {
+  const text = source.replace(/^\uFEFF/, '')
+  const cells: Cells = {}
+  const fields = /("(?:""|[^"])*"|[^",\r\n]*)(,|\r\n|\r|\n|$)/y
+  let row = 1
+  let column = 1
+  while (fields.lastIndex < text.length) {
+    const match = fields.exec(text)
+    if (!match || !match[0]) throw new Error('Invalid CSV')
+    const [, raw, separator] = match
+    const value = raw.startsWith('"') ? raw.slice(1, -1).replace(/""/g, '"') : raw
+    addImportedCell(cells, row, column, value)
+    if (separator === ',') column++
+    else { row++; column = 1 }
+  }
+  return [{ name: name.replace(/\.csv$/i, '').trim() || 'CSV', cells }]
+}
+
+async function readExcel(file: File): Promise<Sheet[]> {
+  const { default: ExcelJS } = await import('exceljs')
+  const workbook = new ExcelJS.Workbook()
+  await workbook.xlsx.load(await file.arrayBuffer())
+  if (!workbook.worksheets.length) throw new Error('Empty workbook')
+  return workbook.worksheets.map((worksheet) => {
+    const cells: Cells = {}
+    worksheet.eachRow((row, rowNumber) => {
+      row.eachCell((cell, columnNumber) => {
+        if (cell.type === ExcelJS.ValueType.Merge) return
+        const value = cell.value
+        const result = cell.formula ? cell.result : value
+        const text = result instanceof Date ? result.toISOString().replace(/\.\d{3}Z$/, '')
+          : cell.formula ? result == null ? '' : typeof result === 'object' && 'error' in result ? result.error : String(result)
+          : cell.text
+        addImportedCell(cells, rowNumber, columnNumber, text)
+      })
+    })
+    return { name: worksheet.name, cells }
+  })
+}
+
 const storageKey = 'binhlaig-sheet-v1'
 
 const initial: Sheet[] = [{ name: 'စာရွက် ၁', cells: {} }]
@@ -441,15 +489,14 @@ export default function Page() {
   }
 
   async function openWorkbook(file: File) {
-    if (/\.xlsx$/i.test(file.name)) {
-      window.alert('Excel ဖိုင်ကို Excel တွင် ဖွင့်ပါ။ Binhlaig Sheet တွင် ပြန်ဖွင့်ရန် .binhlaigsheet ဖိုင်ကို ရွေးပါ။')
-      return
-    }
     let workbook: Sheet[]
     try {
-      workbook = readWorkbook(await file.text())
-    } catch {
-      window.alert('ဖိုင်ကို ဖွင့်မရပါ။ Binhlaig Sheet မှ သိမ်းထားသော ဖိုင်ကို ရွေးပါ။')
+      if (/\.xlsx$/i.test(file.name)) workbook = await readExcel(file)
+      else if (/\.csv$/i.test(file.name)) workbook = readCsv(await file.text(), file.name)
+      else workbook = readWorkbook(await file.text())
+    } catch (error) {
+      window.alert(error instanceof RangeError && error.message === importSizeError
+        ? error.message : 'ဖိုင်ကို ဖွင့်မရပါ။ .binhlaigsheet၊ .xlsx သို့မဟုတ် UTF-8 .csv ဖိုင်ကို ရွေးပါ။')
       return
     }
     if (!window.confirm('ဖိုင်ဖွင့်ပါက လက်ရှိစာရင်းကို အစားထိုးပါမည်။ ဆက်လုပ်မလား။')) return
