@@ -441,6 +441,10 @@ export default function Page() {
   }
 
   async function openWorkbook(file: File) {
+    if (/\.xlsx$/i.test(file.name)) {
+      window.alert('Excel ဖိုင်ကို Excel တွင် ဖွင့်ပါ။ Binhlaig Sheet တွင် ပြန်ဖွင့်ရန် .binhlaigsheet ဖိုင်ကို ရွေးပါ။')
+      return
+    }
     let workbook: Sheet[]
     try {
       workbook = readWorkbook(await file.text())
@@ -476,7 +480,7 @@ export default function Page() {
       </header>
       {ready && <>
         <section ref={toolbar} className="toolbar" aria-label="စာရွက် ကိရိယာများ">
-          <input ref={fileInput} type="file" hidden accept=".binhlaigsheet,application/json"
+          <input ref={fileInput} type="file" hidden
             onChange={(event) => {
               const file = event.currentTarget.files?.[0]
               event.currentTarget.value = ''
