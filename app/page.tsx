@@ -180,6 +180,8 @@ function readWorkbook(text: string): Sheet[] {
   return file.sheets as Sheet[]
 }
 
+const columnLimits = { min: 48, max: 600 }
+const rowLimits = { min: 24, max: 240 }
 const defaultColumnWidth = 110
 const defaultRowHeight = 32
 const importSizeError = 'ဖိုင်တွင် A–Z ကော်လံ ၂၆ ခု သို့မဟုတ် အတန်း ၁၀၀ ထက် ပိုနေပါသည်။'
@@ -244,6 +246,7 @@ function calendarDay(date: Date): string {
 
 export default function Page() {
   const [sheets, setSheets] = useState(initial)
+  const [sizeDialogOpen, setSizeDialogOpen] = useState(false)
   const [formulaDraft, setFormulaDraft] = useState<FormulaDraft | null>(null)
   const [active, setActive] = useState(0)
   const [cell, setCell] = useState('A1')
@@ -314,8 +317,7 @@ export default function Page() {
   function resizeHandle(axis: 'widths' | 'heights', key: string, size: number) {
     const horizontal = axis === 'widths'
     const label = horizontal ? 'Column ' + key + ' width' : 'Row ' + key + ' height'
-    const min = horizontal ? 48 : 24
-    const max = horizontal ? 600 : 240
+    const { min, max } = horizontal ? columnLimits : rowLimits
     const fallback = horizontal ? defaultColumnWidth : defaultRowHeight
     const clamp = (value: number) => Math.round(Math.max(min, Math.min(max, value)))
     const coordinate = (event: PointerEvent<HTMLButtonElement>) => horizontal ? event.clientX : event.clientY
@@ -326,8 +328,8 @@ export default function Page() {
     return <button type="button" className={'resize-handle ' + (horizontal ? 'column-resize' : 'row-resize')}
       aria-label={label + ', ' + size + ' pixels'} title={label + ' · Drag to resize · Double-click to reset'}
       onPointerDown={(event) => {
-        if (event.button !== 0 || drag.current) return
-        event.preventDefault()
+        if (!event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0) || drag.current) return
+        if (event.pointerType === 'mouse') event.preventDefault()
         event.currentTarget.setPointerCapture(event.pointerId)
         drag.current = { pointer: event.pointerId, origin: coordinate(event), size }
       }}
@@ -551,6 +553,10 @@ export default function Page() {
               }}><FileActionIcon path="M4 20h4L20 8l-4-4L4 16z M14 6l4 4" />စာရွက် အမည်ပြောင်းရန်</Button>
           </ToolMenu>
           <ToolMenu label="ဆဲလ်">
+            <Button type="button" variant="outline" onClick={() => {
+              closeToolMenu()
+              setSizeDialogOpen(true)
+            }}>အကျယ် / အမြင့် ပြောင်းရန်</Button>
               <Button type="button" variant="outline" onClick={() => {
                 closeToolMenu()
                 editor.current?.focus()
@@ -721,6 +727,43 @@ export default function Page() {
           </table>
         </div>
         <PrintSheet sheet={sheet} />
+        <Dialog open={sizeDialogOpen} onOpenChange={setSizeDialogOpen}>
+          {sizeDialogOpen && <DialogContent className="sm:max-w-sm">
+            <DialogHeader>
+              <DialogTitle>{cell} · အကျယ် / အမြင့် ပြောင်းရန်</DialogTitle>
+              <DialogDescription>ရွေးထားသော ဆဲလ်၏ ကော်လံနှင့် အတန်း အရွယ်အစားကို pixel ဖြင့် သတ်မှတ်ပါ။</DialogDescription>
+            </DialogHeader>
+            <form className="grid gap-4" onSubmit={(event) => {
+              event.preventDefault()
+              const fields = new FormData(event.currentTarget)
+              const columnWidth = Number(fields.get('columnWidth'))
+              const rowHeight = Number(fields.get('rowHeight'))
+              if (!Number.isInteger(columnWidth) || columnWidth < columnLimits.min || columnWidth > columnLimits.max ||
+                  !Number.isInteger(rowHeight) || rowHeight < rowLimits.min || rowHeight > rowLimits.max) return
+              save(sheets.map((item, index) => index === active ? {
+                ...item,
+                widths: { ...item.widths, [cell[0]]: columnWidth },
+                heights: { ...item.heights, [cell.slice(1)]: rowHeight },
+              } : item))
+              setSizeDialogOpen(false)
+            }}>
+              <label className="grid gap-1">
+                ကော်လံ {cell[0]} အကျယ်
+                <input name="columnWidth" type="number" inputMode="numeric" required {...columnLimits}
+                  defaultValue={Math.round(width(cell[0]))} className="rounded-md border p-2" />
+              </label>
+              <label className="grid gap-1">
+                အတန်း {cell.slice(1)} အမြင့်
+                <input name="rowHeight" type="number" inputMode="numeric" required {...rowLimits}
+                  defaultValue={Math.round(height(Number(cell.slice(1))))} className="rounded-md border p-2" />
+              </label>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setSizeDialogOpen(false)}>မလုပ်တော့ပါ</Button>
+                <Button type="submit" variant="outline">သိမ်းရန်</Button>
+              </div>
+            </form>
+          </DialogContent>}
+        </Dialog>
         {formulaDraft && formulaDraft.operands.length === 2 &&
           <Dialog open onOpenChange={(open) => { if (!open) setFormulaDraft(null) }}>
             <DialogContent className="sm:max-w-sm">
@@ -1038,6 +1081,10 @@ const workbookCss = `
 .binhlaig-workbook .column-resize { inset: 0 0 0 auto; width: 10px; cursor: col-resize; }
 
 .binhlaig-workbook .row-resize { inset: auto 0 0 0; height: 8px; cursor: row-resize; }
+@media (any-pointer: coarse) {
+  .binhlaig-workbook .column-resize { width: 22px; border-right: 2px solid #8299bb; }
+  .binhlaig-workbook .row-resize { height: 16px; border-bottom: 2px solid #8299bb; }
+}
 
 .binhlaig-workbook td.has-picker { position: relative; }
 
