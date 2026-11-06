@@ -12,6 +12,15 @@ const columns = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
 
 const rows = Array.from({ length: 100 }, (_, index) => index + 1)
 
+function rangeAddresses(start: string, end: string) {
+  const first = columns.indexOf(start[0])
+  const last = columns.indexOf(end[0])
+  const top = Math.min(Number(start.slice(1)), Number(end.slice(1)))
+  const bottom = Math.max(Number(start.slice(1)), Number(end.slice(1)))
+  return rows.slice(top - 1, bottom).flatMap((row) =>
+    columns.slice(Math.min(first, last), Math.max(first, last) + 1).map((column) => column + row))
+}
+
 type Cells = Record<string, string>
 
 const operators = [
@@ -19,9 +28,22 @@ const operators = [
   { value: '-', label: 'နုတ်', icon: '−' },
   { value: '*', label: 'မြှောက်', icon: '×' },
   { value: '/', label: 'စား', icon: '÷' },
+  { value: 'COUNT', label: 'ဂဏန်းဆဲလ် ရေတွက်ရန်', icon: 'COUNT' },
+  { value: 'MAX', label: 'အကြီးဆုံးတန်ဖိုး', icon: 'MAX' },
+  { value: 'MIN', label: 'အငယ်ဆုံးတန်ဖိုး', icon: 'MIN' },
 ] as const
 type Operator = (typeof operators)[number]['value']
-type FormulaDraft = { target: string; operator: Operator; operands: string[] }
+type FormulaDraft = { target: string; operator: Operator; operands: string[]; reviewing?: boolean }
+
+function isAggregate(operator: Operator) {
+  return operator === 'COUNT' || operator === 'MAX' || operator === 'MIN'
+}
+
+function draftFormula(draft: FormulaDraft) {
+  return isAggregate(draft.operator)
+    ? '=' + draft.operator + '(' + draft.operands.join(',') + ')'
+    : '=' + draft.operands.join(draft.operator)
+}
 
 function display(cells: Cells, address: string, visited = new Set<string>()): string {
   const raw = cells[address] ?? ''
@@ -32,17 +54,41 @@ function display(cells: Cells, address: string, visited = new Set<string>()): st
   if (/^[A-Z]\d+$/.test(formula)) {
     return /^[A-Z](?:[1-9]\d?|100)$/.test(formula) ? display(cells, formula, next) || '0' : '#REF!'
   }
-  const arithmetic = /^([A-Z](?:[1-9]\d?|100))\s*([+*/-])\s*([A-Z](?:[1-9]\d?|100))$/.exec(formula)
-  if (arithmetic) {
-    const [, left, operator, right] = arithmetic
-    const values = [left, right].map((key) => display(cells, key, next))
-    const error = values.find((value, index) => cells[[left, right][index]]?.startsWith('=') && value.startsWith('#'))
-    if (error) return error
-    const [a, b] = values.map(Number)
-    if (!Number.isFinite(a) || !Number.isFinite(b)) return '#VALUE!'
-    if (operator === '/' && b === 0) return '#DIV/0!'
-    const result = operator === '+' ? a + b : operator === '-' ? a - b : operator === '*' ? a * b : a / b
-    return Number.isFinite(result) ? String(result) : '#NUM!'
+  const list = /^(COUNT|MAX|MIN)\(([^()]+)\)$/.exec(formula)
+  if (list) {
+    const addresses = list[2].split(',').map((address) => address.trim())
+    if (addresses.every((address) => cellAddress.test(address))) {
+      const numbers: number[] = []
+      for (const key of addresses) {
+        const value = display(cells, key, next)
+        if (cells[key]?.startsWith('=') && value.startsWith('#')) return value
+        if (value.trim() && Number.isFinite(Number(value))) numbers.push(Number(value))
+      }
+      if (list[1] === 'COUNT') return String(numbers.length)
+      if (!numbers.length) return '0'
+      return String(list[1] === 'MAX' ? Math.max(...numbers) : Math.min(...numbers))
+    }
+  }
+  const parts = formula.split(/\s*([+*/-])\s*/)
+  const operator = parts[1]
+  if (parts.length >= 3 && parts.every((part, index) =>
+    index % 2 ? part === operator : /^[A-Z](?:[1-9]\d?|100)$/.test(part))) {
+    let result = 0
+    for (let index = 0; index < parts.length; index += 2) {
+      const key = parts[index]
+      const value = display(cells, key, next)
+      if (cells[key]?.startsWith('=') && value.startsWith('#')) return value
+      const number = Number(value)
+      if (!Number.isFinite(number)) return '#VALUE!'
+      if (index === 0) result = number
+      else if (operator === '+') result += number
+      else if (operator === '-') result -= number
+      else if (operator === '*') result *= number
+      else if (number === 0) return '#DIV/0!'
+      else result /= number
+      if (!Number.isFinite(result)) return '#NUM!'
+    }
+    return String(result)
   }
   const match = /^(SUM|AVERAGE|MIN|MAX|COUNT)\(([A-Z])([1-9]\d?|100):([A-Z])([1-9]\d?|100)\)$/.exec(formula)
   if (!match) return '#FORMULA!'
@@ -118,7 +164,7 @@ const fontFamilies = {
 
 }
 
-type CellFont = { family?: keyof typeof fontFamilies; size?: number; color?: string; bold?: boolean; italic?: boolean; underline?: boolean }
+type CellFont = { family?: keyof typeof fontFamilies; size?: number; color?: string; bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean }
 
 const fontSizes = [10, 12, 14, 16, 18, 20, 24, 28, 32]
 
@@ -126,6 +172,7 @@ const fontToggles = [
   { key: 'bold', icon: 'B', label: 'စာလုံးထူ' },
   { key: 'italic', icon: 'I', label: 'စာလုံးစောင်း' },
   { key: 'underline', icon: 'U', label: 'မျဉ်းသား' },
+  { key: 'strike', icon: 'S', label: 'စာလုံးဖြတ်မျဉ်း' },
 
 ] as const
 
@@ -136,7 +183,7 @@ const alignments = [
 ] as const
 type CellAlignment = (typeof alignments)[number]['value']
 
-type Sheet = { name: string; cells: Cells; alignments?: Record<string, CellAlignment>; fills?: Record<string, string>; fonts?: Record<string, CellFont>; currencies?: Record<string, CellFormat>; widths?: Record<string, number>; heights?: Record<string, number> }
+type Sheet = { name: string; cells: Cells; rotations?: Record<string, number>; alignments?: Record<string, CellAlignment>; fills?: Record<string, string>; fonts?: Record<string, CellFont>; currencies?: Record<string, CellFormat>; widths?: Record<string, number>; heights?: Record<string, number> }
 
 const workbookExtension = '.binhlaigsheet'
 const workbookType = 'binhlaig-sheet'
@@ -156,7 +203,7 @@ function validFont(value: unknown): boolean {
     (value.family === undefined || typeof value.family === 'string' && Object.hasOwn(fontFamilies, value.family)) &&
     (value.size === undefined || typeof value.size === 'number' && fontSizes.includes(value.size)) &&
     (value.color === undefined || typeof value.color === 'string' && hexColor.test(value.color)) &&
-    ['bold', 'italic', 'underline'].every((key) => value[key] === undefined || typeof value[key] === 'boolean')
+    ['bold', 'italic', 'underline', 'strike'].every((key) => value[key] === undefined || typeof value[key] === 'boolean')
 }
 
 function readWorkbook(text: string): Sheet[] {
@@ -167,6 +214,8 @@ function readWorkbook(text: string): Sheet[] {
   for (const sheet of file.sheets) {
     if (!isRecord(sheet) || typeof sheet.name !== 'string' || !sheet.name.trim() ||
         !validMap(sheet.cells, cellAddress, (value) => typeof value === 'string') ||
+        (sheet.rotations !== undefined && !validMap(sheet.rotations, cellAddress, (value) =>
+          typeof value === 'number' && Number.isInteger(value) && Math.abs(value) <= 90)) ||
         (sheet.alignments !== undefined && !validMap(sheet.alignments, cellAddress, (value) => alignments.some((item) => item.value === value))) ||
         (sheet.fills !== undefined && !validMap(sheet.fills, cellAddress, (value) => typeof value === 'string' && hexColor.test(value))) ||
         (sheet.fonts !== undefined && !validMap(sheet.fonts, cellAddress, validFont)) ||
@@ -247,6 +296,7 @@ function calendarDay(date: Date): string {
 export default function Page() {
   const [sheets, setSheets] = useState(initial)
   const [sizeDialogOpen, setSizeDialogOpen] = useState(false)
+  const [range, setRange] = useState<{ start: string; end: string } | null>(null)
   const [formulaDraft, setFormulaDraft] = useState<FormulaDraft | null>(null)
   const [active, setActive] = useState(0)
   const [cell, setCell] = useState('A1')
@@ -268,6 +318,8 @@ export default function Page() {
     ? resize.size : sheet.widths?.[column] ?? defaultColumnWidth
   const height = (row: number) => resize?.axis === 'heights' && resize.key === String(row)
     ? resize.size : sheet.heights?.[row] ?? defaultRowHeight
+  const selectedAddresses = range ? rangeAddresses(range.start, range.end) : [cell]
+  const selectedSet = new Set(selectedAddresses)
   const raw = sheet.cells[cell] ?? ''
   const selectedFont = sheet.fonts?.[cell]
   const cellFormat = sheet.currencies?.[cell]
@@ -368,7 +420,37 @@ export default function Page() {
     }
     save(sheets.map((item, index) => index === active ? { ...item, cells } : item))
   }
+  function editRange(value: string) {
+    update(Object.fromEntries(selectedAddresses.map((address) => [address, value])))
+  }
+
+  function fillSeries() {
+    if (!range || selectedAddresses.length < 3 ||
+        (range.start[0] !== range.end[0] && range.start.slice(1) !== range.end.slice(1))) return
+    const seeds = selectedAddresses.slice(0, 2).map((address) =>
+      (sheet.cells[address] ?? '').trim().replace(/[၀-၉]/g, (digit) => String(digit.charCodeAt(0) - 0x1040)))
+    if (seeds.some((value) => !/^[+-]?\d+$/.test(value))) {
+      window.alert('ရွေးထားသော အကွက်၏ ပထမဆဲလ်နှစ်ခုတွင် ကိန်းပြည့်နှစ်ခု ရေးပါ။')
+      return
+    }
+    const [first, second] = seeds.map(Number)
+    const step = second - first
+    const changes: Cells = {}
+    for (let index = 2; index < selectedAddresses.length; index++) {
+      const value = second + (index - 1) * step
+      if (![first, second, step, value].every(Number.isSafeInteger)) {
+        window.alert('အစဉ်လိုက်ဖြည့်မည့် ဂဏန်းတန်ဖိုး ကြီးလွန်းပါသည်။')
+        return
+      }
+      changes[selectedAddresses[index]] = String(value)
+    }
+    if (Object.keys(changes).some((address) => sheet.cells[address]) &&
+        !window.confirm('ရှိပြီးသား ဆဲလ်တန်ဖိုးများကို အစားထိုးမလား။')) return
+    update(changes)
+  }
+
   function move(column: number, row: number) {
+    setRange(null)
     const next = columns[Math.max(0, Math.min(25, column))] + Math.max(1, Math.min(100, row))
     setCell(next)
     document.getElementById(next)?.focus()
@@ -376,20 +458,26 @@ export default function Page() {
   // Keep the existing storage field so saved currency choices load unchanged.
   function setCellFormat(format: CellFormat | '') {
     const currencies = { ...sheet.currencies }
-    if (format) currencies[cell] = format
-    else delete currencies[cell]
+    for (const address of selectedAddresses) {
+      if (format) currencies[address] = format
+      else delete currencies[address]
+    }
     save(sheets.map((item, index) => index === active ? { ...item, currencies } : item))
   }
   function setCellFont(style: CellFont | null) {
     const fonts = { ...sheet.fonts }
-    if (style) fonts[cell] = { ...fonts[cell], ...style }
-    else delete fonts[cell]
+    for (const address of selectedAddresses) {
+      if (style) fonts[address] = { ...fonts[address], ...style }
+      else delete fonts[address]
+    }
     save(sheets.map((item, index) => index === active ? { ...item, fonts } : item))
   }
   function setCellFill(color: string | null) {
     const fills = { ...sheet.fills }
-    if (color === null) delete fills[cell]
-    else fills[cell] = color
+    for (const address of selectedAddresses) {
+      if (color !== null) fills[address] = color
+      else delete fills[address]
+    }
     save(sheets.map((item, index) => index === active ? { ...item, fills } : item))
   }
 
@@ -445,7 +533,7 @@ export default function Page() {
         for (const [row, height] of Object.entries(sheet.heights ?? {})) worksheet.getRow(Number(row)).height = height * 0.75
         const addresses = new Set([
           ...Object.keys(sheet.cells), ...Object.keys(sheet.currencies ?? {}), ...Object.keys(sheet.fonts ?? {}),
-          ...Object.keys(sheet.fills ?? {}), ...Object.keys(sheet.alignments ?? {}),
+          ...Object.keys(sheet.fills ?? {}), ...Object.keys(sheet.alignments ?? {}), ...Object.keys(sheet.rotations ?? {}),
         ])
         for (const address of addresses) {
           const cell = worksheet.getCell(address)
@@ -472,11 +560,12 @@ export default function Page() {
             }
           }
           if (format && numberStyles[format]) cell.numFmt = numberStyles[format]
-          if (alignment) cell.alignment = { horizontal: alignment }
+          const rotation = sheet.rotations?.[address]
+          if (alignment || rotation) cell.alignment = { horizontal: alignment, textRotation: rotation ? -rotation : undefined }
           if (fill) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + fill.slice(1) } }
           if (font) cell.font = {
             size: font.size === undefined ? undefined : font.size * 0.75,
-            bold: font.bold, italic: font.italic, underline: font.underline,
+            bold: font.bold, italic: font.italic, underline: font.underline, strike: font.strike,
             color: font.color ? { argb: 'FF' + font.color.slice(1) } : undefined,
           }
         }
@@ -503,6 +592,7 @@ export default function Page() {
     }
     if (!window.confirm('ဖိုင်ဖွင့်ပါက လက်ရှိစာရင်းကို အစားထိုးပါမည်။ ဆက်လုပ်မလား။')) return
     setFormulaDraft(null)
+    setRange(null)
     setActive(0)
     setCell('A1')
     save(workbook)
@@ -564,7 +654,7 @@ export default function Page() {
               }}>ဆဲလ် ပြင်ရန်</Button>
               <Button type="button" variant="outline" onClick={() => {
                 closeToolMenu()
-                update({ [cell]: '' })
+                if (selectedAddresses.length === 1 || window.confirm('ရွေးထားသော ဆဲလ်များ၏ တန်ဖိုးကို ရှင်းမလား။')) editRange('')
               }}>ဆဲလ် အချက်အလက် ရှင်းရန်</Button>
           </ToolMenu>
               <label className="currency-tool">
@@ -585,7 +675,7 @@ export default function Page() {
                 </select>
               </label>
           <ToolMenu label="စာလုံး">
-              <div className="font-tools" role="group" aria-label="စာလုံးပုံစံ">
+              <div className="font-tools text-style-tools" role="group" aria-label="စာလုံးပုံစံ">
                 <select aria-label="စာလုံးအရွယ်" value={selectedFont?.size ?? 14}
                   onChange={(event) => setCellFont({ size: Number(event.target.value) })}>
                   {fontSizes.map((size) => <option key={size} value={size}>{size} px</option>)}
@@ -604,7 +694,7 @@ export default function Page() {
                   <input type="color" value={sheet.fills?.[cell] ?? '#ffffff'}
                     onChange={(event) => setCellFill(event.target.value)} />
                 </label>
-                <Button type="button" variant="outline" disabled={!sheet.fills?.[cell]}
+                <Button type="button" variant="outline" disabled={!selectedAddresses.some((address) => sheet.fills?.[address])}
                   onClick={() => setCellFill(null)}>နောက်ခံအရောင် ဖယ်ရန်</Button>
               </div>
           </ToolMenu>
@@ -613,11 +703,26 @@ export default function Page() {
                 {alignments.map(({ value, label, icon }) => <Button key={value} type="button" variant="outline"
                   aria-label={label} title={label} aria-pressed={(sheet.alignments?.[cell] ?? 'left') === value}
                   onClick={() => save(sheets.map((item, index) => index === active
-                    ? { ...item, alignments: { ...item.alignments, [cell]: value } } : item))}>
+                    ? { ...item, alignments: { ...item.alignments, ...Object.fromEntries(selectedAddresses.map((address) => [address, value])) } } : item))}>
                   <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
                     stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d={icon} /></svg>
                 </Button>)}
               </div>
+              <label className="currency-tool">
+                စာသားလှည့်ရန်
+                <select value={sheet.rotations?.[cell] ?? 0} onChange={(event) => {
+                  const angle = Number(event.target.value)
+                  save(sheets.map((item, index) => index === active
+                    ? { ...item, rotations: { ...item.rotations, ...Object.fromEntries(selectedAddresses.map((address) => [address, angle])) } }
+                    : item))
+                }}>
+                  <option value={0}>ပုံမှန် (0°)</option>
+                  <option value={-45}>ဘယ်လှည့် (−45°)</option>
+                  <option value={45}>ညာလှည့် (45°)</option>
+                  <option value={-90}>ဘယ်လှည့် (−90°)</option>
+                  <option value={90}>ညာလှည့် (90°)</option>
+                </select>
+              </label>
           </ToolMenu>
           <ToolMenu label="တွက်ချက်မှု">
               <div className="font-tools" role="group" aria-label="ဆဲလ် တွက်ချက်ရန်">
@@ -625,15 +730,29 @@ export default function Page() {
                   aria-label={label} title={label} aria-pressed={formulaDraft?.operator === value}
                   onClick={() => {
                     closeToolMenu()
+                    setRange(null)
                     setFormulaDraft({ target: formulaDraft?.target ?? cell, operator: value, operands: [] })
                   }}>
                   {icon}
                 </Button>)}
               </div>
           </ToolMenu>
-          {formulaDraft && formulaDraft.operands.length < 2 && <div className="font-tools">
-            <span role="status">{formulaDraft.target} အတွက် {formulaDraft.operands.length === 0 ? 'ပထမ' : 'ဒုတိယ'} ဆဲလ်ကို ရွေးပါ</span>
+          {formulaDraft && !formulaDraft.reviewing && <div className="font-tools">
+            <span role="status">{formulaDraft.target} အတွက် ဆဲလ် {formulaDraft.operands.length} ခု ရွေးထားသည်</span>
+            <Button type="button" variant="outline" disabled={formulaDraft.operands.length < (isAggregate(formulaDraft.operator) ? 1 : 2)}
+              onClick={() => setFormulaDraft({ ...formulaDraft, reviewing: true })}>တွက်ချက်ပုံ ကြည့်ရန်</Button>
             <Button type="button" variant="outline" onClick={() => setFormulaDraft(null)}>မလုပ်တော့ပါ</Button>
+          </div>}
+          {range && <div className="font-tools" role="group" aria-label="ရွေးထားသော ဆဲလ်များ">
+            <span role="status">{range.start}:{range.end} · {selectedAddresses.length} ဆဲလ်</span>
+            <Button type="button" variant="outline" disabled={selectedAddresses.length < 2} onClick={() => {
+              const value = window.prompt('ရွေးထားသော ဆဲလ်အားလုံးတွင် ထည့်မည့်တန်ဖိုး', raw)
+              if (value !== null) editRange(value)
+            }}>တန်ဖိုးတူ ထည့်ရန်</Button>
+            <Button type="button" variant="outline" disabled={selectedAddresses.length < 3 ||
+              (range.start[0] !== range.end[0] && range.start.slice(1) !== range.end.slice(1))}
+              onClick={fillSeries}>အစဉ်လိုက် ဖြည့်ရန်</Button>
+            <Button type="button" variant="outline" onClick={() => setRange(null)}>ရွေးချယ်မှု ပိတ်ရန်</Button>
           </div>}
         </section>
         <div className="formula">
@@ -658,7 +777,7 @@ export default function Page() {
                 const address = column + row
                 const formatted = formatCell(display(sheet.cells, address), sheet.currencies?.[address])
                 const font = sheet.fonts?.[address]
-                return <td key={address} className={cell === address && pickerType ? "has-picker" : undefined}><button style={{
+                return <td key={address} data-cell-address={address} className={cell === address && pickerType ? "has-picker" : undefined}><button style={{
                   height: height(row) - 1,
                   fontFamily: font?.family ? fontFamilies[font.family] : undefined,
                   fontSize: font?.size,
@@ -667,21 +786,24 @@ export default function Page() {
                   textAlign: sheet.alignments?.[address],
                   fontWeight: font?.bold ? 700 : undefined,
                   fontStyle: font?.italic ? 'italic' : undefined,
-                  textDecoration: font?.underline ? 'underline' : undefined,
+                  textDecoration: [font?.underline && 'underline', font?.strike && 'line-through'].filter(Boolean).join(' ') || undefined,
                 }} id={address} className={cell === address ? 'selected' : ''}
-                  tabIndex={cell === address ? 0 : -1} aria-pressed={cell === address}
+                  tabIndex={cell === address ? 0 : -1} aria-pressed={selectedSet.has(address)}
+                  data-range={range && selectedSet.has(address) ? true : undefined}
                   aria-label={address + ': ' + formatted}
-                  onFocus={() => { if (!formulaDraft) setCell(address) }}
+                  onFocus={() => { if (!formulaDraft && !range) setCell(address) }}
                   data-operand={formulaDraft?.operands.includes(address) || undefined}
                   onClick={() => {
                     if (!formulaDraft) {
+                      setRange(null)
                       setCell(address)
                     } else if (address !== formulaDraft.target) {
-                      setFormulaDraft({ ...formulaDraft, operands: formulaDraft.operands.length === 2
-                        ? [address] : [...formulaDraft.operands, address] })
+                      setFormulaDraft({ ...formulaDraft, operands: formulaDraft.operands.includes(address)
+                        ? formulaDraft.operands.filter((operand) => operand !== address)
+                        : [...formulaDraft.operands, address] })
                     }
                   }}
-                  onDoubleClick={() => { if (!formulaDraft) { editor.current?.focus(); editor.current?.select() } }}
+                  onDoubleClick={() => { if (!formulaDraft && !range) { editor.current?.focus(); editor.current?.select() } }}
                   onCopy={(event) => { event.clipboardData.setData('text/plain', sheet.cells[address] ?? ''); event.preventDefault() }}
                   onPaste={(event) => {
                     event.preventDefault()
@@ -709,7 +831,7 @@ export default function Page() {
                       if (event.key !== 'F2') update({ [address]: event.key })
                       editor.current?.focus()
                     }
-                  }}>{formatted}</button>
+                  }}>{sheet.rotations?.[address] ? <span style={{ display: 'inline-block', transform: `rotate(${sheet.rotations[address]}deg)` }}>{formatted}</span> : formatted}</button>
                   {cell === address && pickerType && <Button type="button" variant="outline"
                     className="cell-picker" aria-haspopup="dialog"
                     aria-label={pickerType === 'time' ? 'အချိန် ရွေးရန်' : 'ရက်စွဲ ရွေးရန်'}
@@ -721,6 +843,22 @@ export default function Page() {
                         : <><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M7 3v4m10-4v4M3 10h18m-13 5h2m4 0h2" /></>}
                     </svg>
                   </Button>}
+                  {cell === address && !formulaDraft && <span className="range-handle"
+                    aria-hidden="true"
+                    onPointerDown={(event) => {
+                      if (!event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return
+                      event.preventDefault()
+                      event.currentTarget.setPointerCapture(event.pointerId)
+                    }}
+                    onPointerMove={(event) => {
+                      if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
+                      const target = document.elementFromPoint(event.clientX, event.clientY)
+                        ?.closest<HTMLElement>('[data-cell-address]')
+                      const end = target?.dataset.cellAddress
+                      if (end && target?.closest('.binhlaig-workbook') === event.currentTarget.closest('.binhlaig-workbook')) {
+                        setRange(end === address ? null : { start: address, end })
+                      }
+                    }} />}
                 </td>
               })}
             </tr>)}</tbody>
@@ -764,20 +902,20 @@ export default function Page() {
             </form>
           </DialogContent>}
         </Dialog>
-        {formulaDraft && formulaDraft.operands.length === 2 &&
-          <Dialog open onOpenChange={(open) => { if (!open) setFormulaDraft(null) }}>
+        {formulaDraft?.reviewing &&
+          <Dialog open onOpenChange={(open) => { if (!open) setFormulaDraft({ ...formulaDraft, reviewing: false }) }}>
             <DialogContent className="sm:max-w-sm">
               <DialogHeader>
                 <DialogTitle>တွက်ချက်ပုံ ထည့်ရန်</DialogTitle>
                 <DialogDescription>အတည်ပြုပြီးလျှင် {formulaDraft.target} ဆဲလ်တွင် သိမ်းပါမည်။</DialogDescription>
               </DialogHeader>
-              <p className="rounded-md border p-3 font-mono">
-                {formulaDraft.target} ← ={formulaDraft.operands.join(' ' + formulaDraft.operator + ' ')}
+              <p className="max-h-40 overflow-auto break-all rounded-md border p-3 font-mono">
+                {formulaDraft.target} ← {draftFormula(formulaDraft)}
               </p>
               <div className="flex justify-end gap-2">
-                <Button type="button" variant="outline" onClick={() => setFormulaDraft(null)}>မလုပ်တော့ပါ</Button>
+                <Button type="button" variant="outline" onClick={() => setFormulaDraft({ ...formulaDraft, reviewing: false })}>ဆက်ရွေးရန်</Button>
                 <Button type="button" variant="outline" onClick={() => {
-                  update({ [formulaDraft.target]: '=' + formulaDraft.operands.join(formulaDraft.operator) })
+                  update({ [formulaDraft.target]: draftFormula(formulaDraft) })
                   setCell(formulaDraft.target)
                   setFormulaDraft(null)
                 }}>တွက်ချက်ပုံ ထည့်ရန်</Button>
@@ -788,12 +926,13 @@ export default function Page() {
           <Button type="button" variant="outline" aria-label="စာရွက် ထည့်ရန်" onClick={() => {
             save([...sheets, { name: 'စာရွက် ' + (sheets.length + 1), cells: {} }])
             setFormulaDraft(null)
+            setRange(null)
             setActive(sheets.length)
             setCell('A1')
           }}>＋</Button>
           {sheets.map((item, index) => <div className="sheet-tab" key={index} data-active={active === index}>
             <Button type="button" variant="outline" aria-pressed={active === index}
-              onClick={() => { setFormulaDraft(null); setActive(index); setCell('A1') }}>{item.name}</Button>
+              onClick={() => { setFormulaDraft(null); setRange(null); setActive(index); setCell('A1') }}>{item.name}</Button>
             <Button type="button" variant="outline" className="delete-sheet" disabled={sheets.length === 1}
               aria-label={item.name + ' ဖျက်ရန်'} aria-haspopup="dialog" title={item.name + ' ဖျက်ရန်'}
               onClick={() => {
@@ -859,6 +998,7 @@ export default function Page() {
               if (deleteIndex === null || sheets.length === 1) return
               const remaining = sheets.filter((_, index) => index !== deleteIndex)
               save(remaining)
+              setRange(null)
               if (deleteIndex === active) {
                 setActive(Math.min(active, remaining.length - 1))
                 setCell('A1')
@@ -941,9 +1081,11 @@ function PrintSheet({ sheet }: { sheet: Sheet }) {
             fontSize: font?.size,
             fontWeight: font?.bold ? 700 : undefined,
             fontStyle: font?.italic ? 'italic' : undefined,
-            textDecoration: font?.underline ? 'underline' : undefined,
+            textDecoration: [font?.underline && 'underline', font?.strike && 'line-through'].filter(Boolean).join(' ') || undefined,
           }}><div className="print-cell" style={{ height: (sheet.heights?.[row] ?? defaultRowHeight) - 1 }}>
-            {formatCell(display(sheet.cells, address), sheet.currencies?.[address])}
+            <span style={sheet.rotations?.[address] ? { display: 'inline-block', transform: `rotate(${sheet.rotations[address]}deg)` } : undefined}>
+              {formatCell(display(sheet.cells, address), sheet.currencies?.[address])}
+            </span>
           </div></td>
         })}
       </tr>)}</tbody>
@@ -1026,6 +1168,17 @@ const workbookCss = `
 
 .binhlaig-workbook .font-tools [data-font=italic] { font-style: italic; }
 
+@media (any-pointer: coarse) {
+  .binhlaig-workbook .text-style-tools { gap: 8px; }
+  .binhlaig-workbook .text-style-tools button[data-font] {
+    display: inline-grid; place-items: center; min-width: 44px; min-height: 44px;
+    height: auto; padding: 8px; touch-action: manipulation;
+  }
+  .binhlaig-workbook .text-style-tools select,
+  .binhlaig-workbook .text-style-tools input { min-height: 44px; font-size: 16px; }
+  .binhlaig-workbook .text-style-tools input[type=color] { min-width: 44px; }
+}
+.binhlaig-workbook .font-tools [data-font=strike] { text-decoration: line-through; }
 .binhlaig-workbook .font-tools [data-font=underline] { text-decoration: underline; }
 
 .binhlaig-workbook .toolbar { flex-wrap: wrap; position: relative; z-index: 4; overflow: visible; }
@@ -1086,8 +1239,12 @@ const workbookCss = `
   .binhlaig-workbook .row-resize { height: 16px; border-bottom: 2px solid #8299bb; }
 }
 
-.binhlaig-workbook td.has-picker { position: relative; }
+.binhlaig-workbook td[data-cell-address] { position: relative; }
+.binhlaig-workbook .range-handle { position: absolute; right: 0; bottom: 0; width: 13px; height: 13px; z-index: 1; touch-action: none; cursor: crosshair; }
+.binhlaig-workbook .range-handle::after { content: ""; position: absolute; right: 1px; bottom: 1px; width: 7px; height: 7px; background: #2563eb; border: 1px solid white; }
+@media (any-pointer: coarse) { .binhlaig-workbook .range-handle { width: 23px; height: 18px; } }
 
+.binhlaig-workbook td.has-picker .range-handle { right: 27px; }
 .binhlaig-workbook td.has-picker button.selected { padding-right: 29px; }
 
 .binhlaig-workbook td .cell-picker { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 24px; height: 22px; padding: 0; border-radius: 4px; color: #24446d; background: #e7eef9; cursor: pointer; }
@@ -1095,6 +1252,7 @@ const workbookCss = `
 .binhlaig-workbook td .cell-picker:hover { background: #d5e0ef; }
 
 .binhlaig-workbook td button[data-operand=true] { box-shadow: inset 0 0 0 2px #2563eb; }
+.binhlaig-workbook td button[data-range=true] { box-shadow: inset 0 0 0 2px #2563eb; }
 .binhlaig-workbook td button.selected { background: #e7eef9; outline: 2px solid #24446d; outline-offset: -2px; }
 
 .binhlaig-workbook { background: #fff; color: #0f172a; font: 14px system-ui, sans-serif; }
