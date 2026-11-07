@@ -300,6 +300,9 @@ export default function Page() {
   const [formulaDraft, setFormulaDraft] = useState<FormulaDraft | null>(null)
   const [active, setActive] = useState(0)
   const [cell, setCell] = useState('A1')
+  const [homeSearch, setHomeSearch] = useState("")
+  const [view, setView] = useState<"start" | "sheet">("start")
+  const [hasSavedWorkbook, setHasSavedWorkbook] = useState(false)
   const [ready, setReady] = useState(false)
   const [status, setStatus] = useState('စာရင်း ဖွင့်နေသည်…')
   const fileInput = useRef<HTMLInputElement>(null)
@@ -348,7 +351,7 @@ export default function Page() {
   useEffect(() => {
     try {
       const saved = localStorage.getItem(storageKey)
-      if (saved) setSheets(JSON.parse(saved))
+      if (saved) { setSheets(JSON.parse(saved)); setHasSavedWorkbook(true) }
       setReady(true)
     } catch {
       setStatus('သိမ်းထားသော စာရင်းကို ဖွင့်မရပါ')
@@ -358,6 +361,7 @@ export default function Page() {
     setSheets(workbook)
     try {
       localStorage.setItem(storageKey, JSON.stringify(workbook))
+      setHasSavedWorkbook(true)
       setStatus('ဤစက်တွင် သိမ်းထားသည်')
     } catch {
       setStatus('ဤစက်တွင် သိမ်းမရပါ')
@@ -596,6 +600,7 @@ export default function Page() {
     setActive(0)
     setCell('A1')
     save(workbook)
+    setView("sheet")
   }
 
   function closeToolMenu() {
@@ -607,6 +612,12 @@ export default function Page() {
   return (
     <main className="binhlaig-workbook">
       <style>{workbookCss}</style>
+          <input ref={fileInput} type="file" hidden
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0]
+              event.currentTarget.value = ''
+              if (file) void openWorkbook(file)
+            }} />
       <header>
         <span className="brand" aria-hidden="true">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
@@ -617,15 +628,68 @@ export default function Page() {
         <div><h1>Binhlaig Sheet</h1><small>ကိုယ်ပိုင်စာရင်း</small></div>
         <span className="status" role="status">{status}</span>
       </header>
-      {ready && <>
+      {ready && view === 'start' && <section className="workbook-home">
+        <div className="home-search">
+          <input aria-label="စာရင်းရှာရန်" placeholder="စာရင်း ရှာရန်…" value={homeSearch}
+            onChange={(event) => setHomeSearch(event.target.value)} />
+          <Button type="button" variant="outline" onClick={() => fileInput.current?.click()}>
+            ဖိုင်ဖွင့်ရန်
+          </Button>
+        </div>
+        <div className="template-band">
+          <div className="home-content">
+            <h2>စာရင်းအသစ် စတင်ရန်</h2>
+            <div className="template-grid">
+              <button type="button" className="blank-card" onClick={() => {
+                if (hasSavedWorkbook && !window.confirm('စာရင်းအသစ်စပါက browser ထဲက လက်ရှိစာရင်းကို အစားထိုးပါမည်။ ဆက်လုပ်မလား။')) return
+                save([{ name: 'စာရွက် ၁', cells: {} }])
+                setActive(0)
+                setCell('A1')
+                setRange(null)
+                setFormulaDraft(null)
+                setView('sheet')
+              }}>
+                <span className="blank-preview"><span aria-hidden="true">+</span></span>
+                <strong>စာရင်းအလွတ်</strong>
+              </button>
+              <div className="home-hint">
+                <p>သင့်စာရင်းကို စတင်ဖန်တီးပါ</p>
+                <small>+ ကို နှိပ်ပြီး စာရင်းရေးသွင်းနိုင်ပါသည်။</small>
+                <small>.binhlaigsheet · .xlsx · .csv ဖိုင်များကိုလည်း ဖွင့်နိုင်ပါသည်။</small>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div className="home-content recent-area">
+          <h2>နောက်ဆုံးသုံးထားသော စာရင်း</h2>
+          {hasSavedWorkbook && sheets.some((item) => item.name.toLowerCase().includes(homeSearch.toLowerCase())) ?
+            <button type="button" className="recent-card" onClick={() => setView('sheet')}>
+              <span className="recent-preview" aria-hidden="true">
+                <span className="preview-caption">{sheets[0].name}</span>
+                <span className="preview-grid">
+                  {rows.slice(0, 6).flatMap((row) => columns.slice(0, 4).map((column) =>
+                    <span key={column + row} style={{ backgroundColor: sheets[0].fills?.[column + row] }}>
+                      {formatCell(display(sheets[0].cells, column + row), sheets[0].currencies?.[column + row])}
+                    </span>))}
+                </span>
+              </span>
+              <span className="recent-details">
+                <strong>{sheets[0].name}</strong>
+                <small>စာရွက် {sheets.length} ခု · ဤ browser တွင် သိမ်းထားသည်</small>
+              </span>
+            </button> :
+            <p className="home-empty">{hasSavedWorkbook ? 'ရှာဖွေမှုနှင့် ကိုက်ညီသောစာရင်း မရှိပါ။' : 'သိမ်းထားသောစာရင်း မရှိသေးပါ။'}</p>}
+        </div>
+      </section>}
+      {ready && view === 'sheet' && <>
         <section ref={toolbar} className="toolbar" aria-label="စာရွက် ကိရိယာများ">
-          <input ref={fileInput} type="file" hidden
-            onChange={(event) => {
-              const file = event.currentTarget.files?.[0]
-              event.currentTarget.value = ''
-              if (file) void openWorkbook(file)
-            }} />
           <ToolMenu label="ဖိုင်">
+            <Button type="button" variant="outline" onClick={() => {
+              closeToolMenu()
+              setRange(null)
+              setFormulaDraft(null)
+              setView('start')
+            }}>အစစာမျက်နှာသို့</Button>
             <Button type="button" variant="outline" onClick={downloadWorkbook}><FileActionIcon path="M4 3h13l3 3v15H4z M8 3v6h8V3 M8 21v-8h8v8" />ဖိုင်အဖြစ် သိမ်းရန်</Button>
             <Button type="button" variant="outline" onClick={() => void downloadExcel()}><FileActionIcon path="M5 3h10l4 4v14H5z M14 3v5h5 M8 11h8v7H8z M8 14.5h8 M12 11v7" />Excel (.xlsx) ထုတ်ရန်</Button>
             <Button type="button" variant="outline" onClick={() => {
@@ -1095,6 +1159,35 @@ function PrintSheet({ sheet }: { sheet: Sheet }) {
 }
 
 const workbookCss = `
+.binhlaig-workbook .workbook-home { flex: 1; min-height: 0; overflow: auto; background: white; }
+.binhlaig-workbook .home-search { max-width: 1100px; margin: auto; display: flex; gap: 12px; padding: 20px 24px; }
+.binhlaig-workbook .home-search input { min-width: 0; flex: 1; border: 1px solid #dbe2ed; border-radius: 24px; padding: 12px 20px; background: #f1f5f9; font: inherit; }
+.binhlaig-workbook .home-search button { padding: 10px 16px; border: 1px solid #dbe2ed; border-radius: 8px; background: white; white-space: nowrap; }
+.binhlaig-workbook .template-band { background: #f1f5f9; padding: 24px 0 30px; }
+.binhlaig-workbook .home-content { max-width: 1100px; margin: auto; padding: 0 24px; }
+.binhlaig-workbook .home-content h2 { margin: 0 0 20px; font-size: 17px; font-weight: 600; }
+.binhlaig-workbook .template-grid { display: flex; align-items: center; gap: 32px; }
+.binhlaig-workbook .blank-card { display: grid; gap: 12px; padding: 0; border: 0; background: transparent; text-align: left; font: inherit; }
+.binhlaig-workbook .blank-preview { display: grid; place-items: center; width: 170px; height: 200px; background: white; border: 1px solid #cbd5e1; border-radius: 6px; }
+.binhlaig-workbook .blank-preview span { color: #24446d; font-size: 68px; font-weight: 300; }
+.binhlaig-workbook .blank-card:hover .blank-preview { border-color: #24446d; }
+.binhlaig-workbook .home-hint { line-height: 1.9; }
+.binhlaig-workbook .home-hint small { display: block; color: #64748b; }
+.binhlaig-workbook .recent-area { padding-top: 30px; padding-bottom: 32px; }
+.binhlaig-workbook .recent-card { width: min(280px, 100%); padding: 0; overflow: hidden; background: white; border: 1px solid #cbd5e1; border-radius: 8px; text-align: left; font: inherit; }
+.binhlaig-workbook .recent-card:hover { border-color: #24446d; box-shadow: 0 4px 14px #0f172a12; }
+.binhlaig-workbook .recent-preview { display: block; padding: 20px 12px; height: 190px; background: #f8fafc; overflow: hidden; }
+.binhlaig-workbook .preview-caption { display: block; margin-bottom: 12px; font-size: 12px; }
+.binhlaig-workbook .preview-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid #dbe2ed; border-left: 1px solid #dbe2ed; }
+.binhlaig-workbook .preview-grid span { height: 20px; padding: 2px; border-right: 1px solid #dbe2ed; border-bottom: 1px solid #dbe2ed; overflow: hidden; white-space: nowrap; font-size: 9px; }
+.binhlaig-workbook .recent-details { display: grid; gap: 6px; padding: 14px; border-top: 1px solid #dbe2ed; overflow-wrap: anywhere; }
+.binhlaig-workbook .recent-details small, .binhlaig-workbook .home-empty { color: #64748b; }
+@media (max-width: 600px) {
+  .binhlaig-workbook .template-grid { gap: 16px; align-items: start; }
+  .binhlaig-workbook .blank-preview { width: 130px; height: 160px; }
+  .binhlaig-workbook .home-hint { font-size: 12px; }
+  .binhlaig-workbook .home-content, .binhlaig-workbook .home-search { padding-left: 16px; padding-right: 16px; }
+}
 .binhlaig-workbook .print-sheet { display: none; }
 @media print {
   @page { size: A4 portrait; margin: 12mm; }
