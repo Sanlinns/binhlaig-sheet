@@ -1,0 +1,2 @@
+import Link from "next/link";
+export default function Settings() { return <main className="mx-auto max-w-3xl p-6"><h1 className="text-2xl font-bold">Office settings</h1><p className="my-4">Office access remains restricted to the configured administrator. Public registration is disabled in production.</p><Link href="/office/settings/sessions">Manage sessions</Link><p className="mt-4"><Link href="/office">Back to Office</Link></p></main>; }

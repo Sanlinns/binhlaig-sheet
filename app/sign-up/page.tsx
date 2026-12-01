@@ -301,7 +301,7 @@ return (
             </div>
 
             <p className="mt-7 text-center text-xs text-slate-400">
-                © {new Date().getFullYear()} Binhlaig
+                © Binhlaig
             </p>
         </div>
     </main>

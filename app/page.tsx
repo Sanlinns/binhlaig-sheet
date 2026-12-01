@@ -1,1353 +1,508 @@
-'use client'
+"use client";
 
-import { useEffect, useRef, useState, type ReactNode, type PointerEvent } from 'react'
+import Link from "next/link";
+import { useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 
-import { Button } from "@/components/ui/button"
+import {
+  FileSpreadsheet,
+  FilePlus2,
+  FolderOpen,
+  ArrowUpRight,
+  ShieldCheck,
+  HardDrive,
+  ChevronRight,
+  BriefcaseBusiness,
+  Loader2,
+  History,
+} from "lucide-react";
 
-import { Calendar } from "@/components/ui/calendar"
-
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-
-const columns = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
-
-const rows = Array.from({ length: 100 }, (_, index) => index + 1)
-
-function rangeAddresses(start: string, end: string) {
-  const first = columns.indexOf(start[0])
-  const last = columns.indexOf(end[0])
-  const top = Math.min(Number(start.slice(1)), Number(end.slice(1)))
-  const bottom = Math.max(Number(start.slice(1)), Number(end.slice(1)))
-  return rows.slice(top - 1, bottom).flatMap((row) =>
-    columns.slice(Math.min(first, last), Math.max(first, last) + 1).map((column) => column + row))
-}
-
-type Cells = Record<string, string>
-
-const operators = [
-  { value: '+', label: 'ပေါင်း', icon: '+' },
-  { value: '-', label: 'နုတ်', icon: '−' },
-  { value: '*', label: 'မြှောက်', icon: '×' },
-  { value: '/', label: 'စား', icon: '÷' },
-  { value: 'COUNT', label: 'ဂဏန်းဆဲလ် ရေတွက်ရန်', icon: 'COUNT' },
-  { value: 'MAX', label: 'အကြီးဆုံးတန်ဖိုး', icon: 'MAX' },
-  { value: 'MIN', label: 'အငယ်ဆုံးတန်ဖိုး', icon: 'MIN' },
-] as const
-type Operator = (typeof operators)[number]['value']
-type FormulaDraft = { target: string; operator: Operator; operands: string[]; reviewing?: boolean }
-
-function isAggregate(operator: Operator) {
-  return operator === 'COUNT' || operator === 'MAX' || operator === 'MIN'
-}
-
-function draftFormula(draft: FormulaDraft) {
-  return isAggregate(draft.operator)
-    ? '=' + draft.operator + '(' + draft.operands.join(',') + ')'
-    : '=' + draft.operands.join(draft.operator)
-}
-
-function display(cells: Cells, address: string, visited = new Set<string>()): string {
-  const raw = cells[address] ?? ''
-  if (!raw.startsWith('=')) return raw
-  if (visited.has(address)) return '#CYCLE!'
-  const next = new Set(visited).add(address)
-  const formula = raw.slice(1).trim().toUpperCase()
-  if (/^[A-Z]\d+$/.test(formula)) {
-    return /^[A-Z](?:[1-9]\d?|100)$/.test(formula) ? display(cells, formula, next) || '0' : '#REF!'
-  }
-  const list = /^(COUNT|MAX|MIN)\(([^()]+)\)$/.exec(formula)
-  if (list) {
-    const addresses = list[2].split(',').map((address) => address.trim())
-    if (addresses.every((address) => cellAddress.test(address))) {
-      const numbers: number[] = []
-      for (const key of addresses) {
-        const value = display(cells, key, next)
-        if (cells[key]?.startsWith('=') && value.startsWith('#')) return value
-        if (value.trim() && Number.isFinite(Number(value))) numbers.push(Number(value))
-      }
-      if (list[1] === 'COUNT') return String(numbers.length)
-      if (!numbers.length) return '0'
-      return String(list[1] === 'MAX' ? Math.max(...numbers) : Math.min(...numbers))
-    }
-  }
-  const parts = formula.split(/\s*([+*/-])\s*/)
-  const operator = parts[1]
-  if (parts.length >= 3 && parts.every((part, index) =>
-    index % 2 ? part === operator : /^[A-Z](?:[1-9]\d?|100)$/.test(part))) {
-    let result = 0
-    for (let index = 0; index < parts.length; index += 2) {
-      const key = parts[index]
-      const value = display(cells, key, next)
-      if (cells[key]?.startsWith('=') && value.startsWith('#')) return value
-      const number = Number(value)
-      if (!Number.isFinite(number)) return '#VALUE!'
-      if (index === 0) result = number
-      else if (operator === '+') result += number
-      else if (operator === '-') result -= number
-      else if (operator === '*') result *= number
-      else if (number === 0) return '#DIV/0!'
-      else result /= number
-      if (!Number.isFinite(result)) return '#NUM!'
-    }
-    return String(result)
-  }
-  const match = /^(SUM|AVERAGE|MIN|MAX|COUNT)\(([A-Z])([1-9]\d?|100):([A-Z])([1-9]\d?|100)\)$/.exec(formula)
-  if (!match) return '#FORMULA!'
-  const [, operation, startColumn, startRow, endColumn, endRow] = match
-  const first = columns.indexOf(startColumn)
-  const last = columns.indexOf(endColumn)
-  const numbers: number[] = []
-  for (const column of columns.slice(Math.min(first, last), Math.max(first, last) + 1)) {
-    for (let row = Math.min(+startRow, +endRow); row <= Math.max(+startRow, +endRow); row++) {
-      const key = column + row
-      const value = display(cells, key, next)
-      if (cells[key]?.startsWith('=') && value.startsWith('#')) return value
-      if (value.trim() && Number.isFinite(Number(value))) numbers.push(Number(value))
-    }
-  }
-  const sum = numbers.reduce((total, value) => total + value, 0)
-  switch (operation) {
-    case 'COUNT': return String(numbers.length)
-    case 'MIN': return String(numbers.length ? Math.min(...numbers) : 0)
-    case 'MAX': return String(numbers.length ? Math.max(...numbers) : 0)
-    case 'AVERAGE': return numbers.length ? String(sum / numbers.length) : '#DIV/0!'
-    default: return String(sum)
-  }
-
-}
-
-const numberFormats = {
-  percent: new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 2 }),
-  MMK: new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }),
-  USD: new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }),
-  THB: new Intl.NumberFormat('th-TH', { style: 'currency', currency: 'THB' }),
-  JPY: new Intl.NumberFormat('en-US', { style: 'currency', currency: 'JPY' }),
-
-}
-
-const dateFormats = {
-  date: new Intl.DateTimeFormat('en-GB', { dateStyle: 'short', timeZone: 'UTC' }),
-  time: new Intl.DateTimeFormat('en-GB', { timeStyle: 'medium', timeZone: 'UTC' }),
-  datetime: new Intl.DateTimeFormat('en-GB', { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' }),
-
-}
-
-type CellFormat = keyof typeof numberFormats | keyof typeof dateFormats
-
-function formatCell(value: string, format?: CellFormat): string {
-  const input = value.trim()
-  if (!format || !input) return value
-  if (format === 'date' || format === 'time' || format === 'datetime') {
-    const match = /^(\d{4}-\d{2}-\d{2})(?:[T ]((?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?))?$/.exec(input)
-    const timeOnly = /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(input)
-    if ((format === 'date' && !match) ||
-        (format === 'time' && !timeOnly && !match?.[2]) ||
-        (format === 'datetime' && !match?.[2])) return value
-    const day = match?.[1] ?? '1970-01-01'
-    const time = match?.[2] ?? (timeOnly ? input : '00:00')
-    const date = new Date(day + 'T' + time + 'Z')
-    if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day) return value
-    return dateFormats[format].format(date)
-  }
-  const number = Number(input)
-  return Number.isFinite(number)
-    ? numberFormats[format].format(number) + (format === 'MMK' ? ' ကျပ်' : '')
-    : value
-
-}
-
-const fontFamilies = {
-  default: 'inherit',
-  myanmar: '"Noto Sans Myanmar", "Pyidaungsu", "Myanmar Text", sans-serif',
-  sans: 'Arial, sans-serif',
-  serif: 'Georgia, serif',
-  mono: 'Consolas, monospace',
-
-}
-
-type CellFont = { family?: keyof typeof fontFamilies; size?: number; color?: string; bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean }
-
-const fontSizes = [10, 12, 14, 16, 18, 20, 24, 28, 32]
-
-const fontToggles = [
-  { key: 'bold', icon: 'B', label: 'စာလုံးထူ' },
-  { key: 'italic', icon: 'I', label: 'စာလုံးစောင်း' },
-  { key: 'underline', icon: 'U', label: 'မျဉ်းသား' },
-  { key: 'strike', icon: 'S', label: 'စာလုံးဖြတ်မျဉ်း' },
-
-] as const
-
-const alignments = [
-  { value: 'left', label: 'ဘယ်ညှိ', icon: 'M3 5h18M3 10h12M3 15h18M3 20h12' },
-  { value: 'center', label: 'အလယ်ညှိ', icon: 'M3 5h18M6 10h12M3 15h18M6 20h12' },
-  { value: 'right', label: 'ညာညှိ', icon: 'M3 5h18M9 10h12M3 15h18M9 20h12' },
-] as const
-type CellAlignment = (typeof alignments)[number]['value']
-
-type Sheet = { name: string; cells: Cells; rotations?: Record<string, number>; alignments?: Record<string, CellAlignment>; fills?: Record<string, string>; fonts?: Record<string, CellFont>; currencies?: Record<string, CellFormat>; widths?: Record<string, number>; heights?: Record<string, number> }
-
-const workbookExtension = '.binhlaigsheet'
-const workbookType = 'binhlaig-sheet'
-const cellAddress = /^[A-Z](?:[1-9]\d?|100)$/
-const hexColor = /^#[0-9a-f]{6}$/i
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function validMap(value: unknown, key: RegExp, valid: (entry: unknown) => boolean): boolean {
-  return isRecord(value) && Object.entries(value).every(([address, entry]) => key.test(address) && valid(entry))
-}
-
-function validFont(value: unknown): boolean {
-  return isRecord(value) &&
-    (value.family === undefined || typeof value.family === 'string' && Object.hasOwn(fontFamilies, value.family)) &&
-    (value.size === undefined || typeof value.size === 'number' && fontSizes.includes(value.size)) &&
-    (value.color === undefined || typeof value.color === 'string' && hexColor.test(value.color)) &&
-    ['bold', 'italic', 'underline', 'strike'].every((key) => value[key] === undefined || typeof value[key] === 'boolean')
-}
-
-function readWorkbook(text: string): Sheet[] {
-  const file: unknown = JSON.parse(text)
-  if (!isRecord(file) || file.type !== workbookType || file.version !== 1 ||
-      !Array.isArray(file.sheets) || !file.sheets.length) throw new Error('Invalid workbook')
-
-  for (const sheet of file.sheets) {
-    if (!isRecord(sheet) || typeof sheet.name !== 'string' || !sheet.name.trim() ||
-        !validMap(sheet.cells, cellAddress, (value) => typeof value === 'string') ||
-        (sheet.rotations !== undefined && !validMap(sheet.rotations, cellAddress, (value) =>
-          typeof value === 'number' && Number.isInteger(value) && Math.abs(value) <= 90)) ||
-        (sheet.alignments !== undefined && !validMap(sheet.alignments, cellAddress, (value) => alignments.some((item) => item.value === value))) ||
-        (sheet.fills !== undefined && !validMap(sheet.fills, cellAddress, (value) => typeof value === 'string' && hexColor.test(value))) ||
-        (sheet.fonts !== undefined && !validMap(sheet.fonts, cellAddress, validFont)) ||
-        (sheet.currencies !== undefined && !validMap(sheet.currencies, cellAddress, (value) =>
-          typeof value === 'string' && (Object.hasOwn(numberFormats, value) || Object.hasOwn(dateFormats, value)))) ||
-        (sheet.widths !== undefined && !validMap(sheet.widths, /^[A-Z]$/, (value) => typeof value === 'number' && Number.isFinite(value) && value > 0)) ||
-        (sheet.heights !== undefined && !validMap(sheet.heights, /^(?:[1-9]\d?|100)$/, (value) => typeof value === 'number' && Number.isFinite(value) && value > 0))) {
-      throw new Error('Invalid sheet')
-    }
-  }
-  return file.sheets as Sheet[]
-}
-
-const columnLimits = { min: 48, max: 600 }
-const rowLimits = { min: 24, max: 240 }
-const defaultColumnWidth = 110
-const defaultRowHeight = 32
-const importSizeError = 'ဖိုင်တွင် A–Z ကော်လံ ၂၆ ခု သို့မဟုတ် အတန်း ၁၀၀ ထက် ပိုနေပါသည်။'
-
-function addImportedCell(cells: Cells, row: number, column: number, value: string) {
-  if (!value) return
-  if (row > rows.length || column > columns.length) throw new RangeError(importSizeError)
-  cells[columns[column - 1] + row] = value
-}
-
-function readCsv(source: string, name: string): Sheet[] {
-  const text = source.replace(/^\uFEFF/, '')
-  const cells: Cells = {}
-  const fields = /("(?:""|[^"])*"|[^",\r\n]*)(,|\r\n|\r|\n|$)/y
-  let row = 1
-  let column = 1
-  while (fields.lastIndex < text.length) {
-    const match = fields.exec(text)
-    if (!match || !match[0]) throw new Error('Invalid CSV')
-    const [, raw, separator] = match
-    const value = raw.startsWith('"') ? raw.slice(1, -1).replace(/""/g, '"') : raw
-    addImportedCell(cells, row, column, value)
-    if (separator === ',') column++
-    else { row++; column = 1 }
-  }
-  return [{ name: name.replace(/\.csv$/i, '').trim() || 'CSV', cells }]
-}
-
-async function readExcel(file: File): Promise<Sheet[]> {
-  const { default: ExcelJS } = await import('exceljs')
-  const workbook = new ExcelJS.Workbook()
-  await workbook.xlsx.load(await file.arrayBuffer())
-  if (!workbook.worksheets.length) throw new Error('Empty workbook')
-  return workbook.worksheets.map((worksheet) => {
-    const cells: Cells = {}
-    worksheet.eachRow((row, rowNumber) => {
-      row.eachCell((cell, columnNumber) => {
-        if (cell.type === ExcelJS.ValueType.Merge) return
-        const value = cell.value
-        const result = cell.formula ? cell.result : value
-        const text = result instanceof Date ? result.toISOString().replace(/\.\d{3}Z$/, '')
-          : cell.formula ? result == null ? '' : typeof result === 'object' && 'error' in result ? result.error : String(result)
-          : cell.text
-        addImportedCell(cells, rowNumber, columnNumber, text)
-      })
-    })
-    return { name: worksheet.name, cells }
-  })
-}
-
-const storageKey = 'binhlaig-sheet-v1'
-
-const initial: Sheet[] = [{ name: 'စာရွက် ၁', cells: {} }]
-
-function calendarDay(date: Date): string {
-  const year = String(date.getFullYear()).padStart(4, '0')
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return year + '-' + month + '-' + day
-
-}
+const actionClass =
+  "group flex w-full items-center gap-4 px-4 py-5 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60 sm:px-6";
 
 export default function Page() {
-  const [sheets, setSheets] = useState(initial)
-  const [sizeDialogOpen, setSizeDialogOpen] = useState(false)
-  const [range, setRange] = useState<{ start: string; end: string } | null>(null)
-  const [formulaDraft, setFormulaDraft] = useState<FormulaDraft | null>(null)
-  const [active, setActive] = useState(0)
-  const [cell, setCell] = useState('A1')
-  const [homeSearch, setHomeSearch] = useState("")
-  const [view, setView] = useState<"start" | "sheet">("start")
-  const [hasSavedWorkbook, setHasSavedWorkbook] = useState(false)
-  const [ready, setReady] = useState(false)
-  const [status, setStatus] = useState('စာရင်း ဖွင့်နေသည်…')
-  const fileInput = useRef<HTMLInputElement>(null)
-  const toolbar = useRef<HTMLElement>(null)
-  const [pickerOpen, setPickerOpen] = useState(false)
-  const [pickerMonth, setPickerMonth] = useState<Date | null>(null)
-  const [pickerDate, setPickerDate] = useState<Date>()
-  const [pickerTime, setPickerTime] = useState('')
-  const deleteDialog = useRef<HTMLDialogElement>(null)
-  const [deleteIndex, setDeleteIndex] = useState<number | null>(null)
-  const editor = useRef<HTMLInputElement>(null)
-  const drag = useRef<{ pointer: number; origin: number; size: number } | null>(null)
-  const [resize, setResize] = useState<{ axis: 'widths' | 'heights'; key: string; size: number } | null>(null)
-  const sheet = sheets[active]
-  const width = (column: string) => resize?.axis === 'widths' && resize.key === column
-    ? resize.size : sheet.widths?.[column] ?? defaultColumnWidth
-  const height = (row: number) => resize?.axis === 'heights' && resize.key === String(row)
-    ? resize.size : sheet.heights?.[row] ?? defaultRowHeight
-  const selectedAddresses = range ? rangeAddresses(range.start, range.end) : [cell]
-  const selectedSet = new Set(selectedAddresses)
-  const raw = sheet.cells[cell] ?? ''
-  const selectedFont = sheet.fonts?.[cell]
-  const cellFormat = sheet.currencies?.[cell]
-  const pickerType = cellFormat === 'datetime' ? 'datetime-local'
-    : cellFormat === 'date' || cellFormat === 'time' ? cellFormat : null
-  function shiftPickerMonth(offset: number) {
-    setPickerMonth((current) => {
-      if (!current) return current
-      const next = new Date(current)
-      next.setDate(1)
-      next.setMonth(next.getMonth() + offset)
-      return next
-    })
-  }
-  function openDatePicker() {
-    if (!pickerType) return
-    const value = raw.trim().replace(' ', 'T')
-    const [day, time] = value.split('T')
-    const date = /^\d{4}-\d{2}-\d{2}$/.test(day) ? new Date(day + 'T12:00:00') : undefined
-    const selected = date && Number.isFinite(date.getTime()) && calendarDay(date) === day ? date : undefined
-    setPickerDate(selected)
-    setPickerMonth(selected ?? new Date())
-    setPickerTime(pickerType === 'time' ? time ?? value : time ?? '')
-    setPickerOpen(true)
-  }
-  useEffect(() => {
+  const router = useRouter();
+
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  const importingRef = useRef(false);
+
+  const [importing, setImporting] = useState(false);
+
+  const [error, setError] = useState("");
+
+  // =====================================
+  // Create New File
+  // =====================================
+
+  function createNewFile() {
+    const confirmed = window.confirm(
+      "စာရင်းအသစ် ဖွင့်ပါက လက်ရှိ Local Draft ကို အစားထိုးပါမည်။ ဆက်လုပ်မလား။"
+    );
+
+    if (!confirmed) return;
+
     try {
-      const saved = localStorage.getItem(storageKey)
-      if (saved) { setSheets(JSON.parse(saved)); setHasSavedWorkbook(true) }
-      setReady(true)
+      localStorage.removeItem("binhlaig-sheet-v1");
+
+      router.push("/sheets?mode=new");
     } catch {
-      setStatus('သိမ်းထားသော စာရင်းကို ဖွင့်မရပါ')
+      setError("စာရင်းအသစ် ဖွင့်၍မရပါ။");
     }
-  }, [])
-  function save(workbook: Sheet[]) {
-    setSheets(workbook)
+  }
+
+  // =====================================
+  // Open Local File
+  // =====================================
+
+  async function openLocalFile(file: File) {
+    if (importingRef.current) return;
+
+    setError("");
+
+    if (!/\.(binhlaigsheet|xlsx|csv)$/i.test(file.name)) {
+      setError(
+        "ဤ File အမျိုးအစားကို ဖွင့်၍မရပါ။"
+      );
+
+      return;
+    }
+
+    const confirmed = window.confirm(
+      "File ဖွင့်ပါက လက်ရှိ Local Draft ကို အစားထိုးပါမည်။ ဆက်လုပ်မလား။"
+    );
+
+    if (!confirmed) return;
+
+    importingRef.current = true;
+    setImporting(true);
+
+    let db: IDBDatabase | undefined;
+
     try {
-      localStorage.setItem(storageKey, JSON.stringify(workbook))
-      setHasSavedWorkbook(true)
-      setStatus('ဤစက်တွင် သိမ်းထားသည်')
-    } catch {
-      setStatus('ဤစက်တွင် သိမ်းမရပါ')
-    }
-  }
-  useEffect(() => {
-    if (ready) setStatus('ဤစက်တွင် သိမ်းထားသည်')
-  }, [ready])
-  function resizeHandle(axis: 'widths' | 'heights', key: string, size: number) {
-    const horizontal = axis === 'widths'
-    const label = horizontal ? 'Column ' + key + ' width' : 'Row ' + key + ' height'
-    const { min, max } = horizontal ? columnLimits : rowLimits
-    const fallback = horizontal ? defaultColumnWidth : defaultRowHeight
-    const clamp = (value: number) => Math.round(Math.max(min, Math.min(max, value)))
-    const coordinate = (event: PointerEvent<HTMLButtonElement>) => horizontal ? event.clientX : event.clientY
-    function commit(value: number) {
-      save(sheets.map((item, index) => index === active
-        ? { ...item, [axis]: { ...item[axis], [key]: clamp(value) } } : item))
-    }
-    return <button type="button" className={'resize-handle ' + (horizontal ? 'column-resize' : 'row-resize')}
-      aria-label={label + ', ' + size + ' pixels'} title={label + ' · Drag to resize · Double-click to reset'}
-      onPointerDown={(event) => {
-        if (!event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0) || drag.current) return
-        if (event.pointerType === 'mouse') event.preventDefault()
-        event.currentTarget.setPointerCapture(event.pointerId)
-        drag.current = { pointer: event.pointerId, origin: coordinate(event), size }
-      }}
-      onPointerMove={(event) => {
-        const start = drag.current
-        if (start?.pointer !== event.pointerId) return
-        setResize({ axis, key, size: clamp(start.size + coordinate(event) - start.origin) })
-      }}
-      onPointerUp={(event) => {
-        const start = drag.current
-        if (start?.pointer !== event.pointerId) return
-        const next = clamp(start.size + coordinate(event) - start.origin)
-        drag.current = null
-        setResize(null)
-        if (next !== start.size) commit(next)
-      }}
-      onLostPointerCapture={(event) => {
-        if (drag.current?.pointer !== event.pointerId) return
-        drag.current = null
-        setResize(null)
-      }}
-      onDoubleClick={() => commit(fallback)}
-      onKeyDown={(event) => {
-        const increase = horizontal ? 'ArrowRight' : 'ArrowDown'
-        const decrease = horizontal ? 'ArrowLeft' : 'ArrowUp'
-        if (![increase, decrease, 'Home'].includes(event.key)) return
-        event.preventDefault()
-        commit(event.key === 'Home' ? fallback : size + (event.key === increase ? 8 : -8))
-      }} />
-  }
-  function update(changes: Cells) {
-    const cells = { ...sheet.cells }
-    for (const [address, value] of Object.entries(changes)) {
-      if (value) cells[address] = value
-      else delete cells[address]
-    }
-    save(sheets.map((item, index) => index === active ? { ...item, cells } : item))
-  }
-  function editRange(value: string) {
-    update(Object.fromEntries(selectedAddresses.map((address) => [address, value])))
-  }
+      db = await new Promise<IDBDatabase>(
+        (resolve, reject) => {
+          const request = indexedDB.open(
+            "binhlaig-file-import",
+            1
+          );
 
-  function fillSeries() {
-    if (!range || selectedAddresses.length < 3 ||
-        (range.start[0] !== range.end[0] && range.start.slice(1) !== range.end.slice(1))) return
-    const seeds = selectedAddresses.slice(0, 2).map((address) =>
-      (sheet.cells[address] ?? '').trim().replace(/[၀-၉]/g, (digit) => String(digit.charCodeAt(0) - 0x1040)))
-    if (seeds.some((value) => !/^[+-]?\d+$/.test(value))) {
-      window.alert('ရွေးထားသော အကွက်၏ ပထမဆဲလ်နှစ်ခုတွင် ကိန်းပြည့်နှစ်ခု ရေးပါ။')
-      return
-    }
-    const [first, second] = seeds.map(Number)
-    const step = second - first
-    const changes: Cells = {}
-    for (let index = 2; index < selectedAddresses.length; index++) {
-      const value = second + (index - 1) * step
-      if (![first, second, step, value].every(Number.isSafeInteger)) {
-        window.alert('အစဉ်လိုက်ဖြည့်မည့် ဂဏန်းတန်ဖိုး ကြီးလွန်းပါသည်။')
-        return
-      }
-      changes[selectedAddresses[index]] = String(value)
-    }
-    if (Object.keys(changes).some((address) => sheet.cells[address]) &&
-        !window.confirm('ရှိပြီးသား ဆဲလ်တန်ဖိုးများကို အစားထိုးမလား။')) return
-    update(changes)
-  }
-
-  function move(column: number, row: number) {
-    setRange(null)
-    const next = columns[Math.max(0, Math.min(25, column))] + Math.max(1, Math.min(100, row))
-    setCell(next)
-    document.getElementById(next)?.focus()
-  }
-  // Keep the existing storage field so saved currency choices load unchanged.
-  function setCellFormat(format: CellFormat | '') {
-    const currencies = { ...sheet.currencies }
-    for (const address of selectedAddresses) {
-      if (format) currencies[address] = format
-      else delete currencies[address]
-    }
-    save(sheets.map((item, index) => index === active ? { ...item, currencies } : item))
-  }
-  function setCellFont(style: CellFont | null) {
-    const fonts = { ...sheet.fonts }
-    for (const address of selectedAddresses) {
-      if (style) fonts[address] = { ...fonts[address], ...style }
-      else delete fonts[address]
-    }
-    save(sheets.map((item, index) => index === active ? { ...item, fonts } : item))
-  }
-  function setCellFill(color: string | null) {
-    const fills = { ...sheet.fills }
-    for (const address of selectedAddresses) {
-      if (color !== null) fills[address] = color
-      else delete fills[address]
-    }
-    save(sheets.map((item, index) => index === active ? { ...item, fills } : item))
-  }
-
-  useEffect(() => {
-    function closeOutside(event: globalThis.PointerEvent) {
-      const menu = toolbar.current?.querySelector<HTMLDetailsElement>("details[open]")
-      if (menu?.open && event.target instanceof Node && !menu.contains(event.target)) menu.open = false
-    }
-    document.addEventListener('pointerdown', closeOutside)
-    return () => document.removeEventListener('pointerdown', closeOutside)
-  }, [])
-
-  function downloadFile(blob: Blob, name: string) {
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = name
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
-  }
-
-  function downloadWorkbook() {
-    closeToolMenu()
-    const name = window.prompt('သိမ်းမည့် ဖိုင်အမည်', 'Binhlaig Sheet')?.trim()
-    if (!name) return
-    const base = name.replace(/[<>:"/\\|?*]/g, '_').replace(/\.binhlaigsheet$/i, '').trim()
-    const blob = new Blob([JSON.stringify({ type: workbookType, version: 1, sheets })], { type: 'application/json' })
-    downloadFile(blob, (base || 'Binhlaig Sheet') + workbookExtension)
-  }
-
-  async function downloadExcel() {
-    closeToolMenu()
-    try {
-      const { default: ExcelJS } = await import('exceljs')
-      const workbook = new ExcelJS.Workbook()
-      const usedNames = new Set<string>()
-      const numberStyles: Partial<Record<CellFormat, string>> = {
-        MMK: '#,##0.##" ကျပ်"', USD: '"$"#,##0.00', THB: '"฿"#,##0.00', JPY: '"¥"#,##0',
-        percent: '0.##%', date: 'dd/mm/yyyy', time: 'hh:mm:ss', datetime: 'dd/mm/yyyy hh:mm:ss',
-      }
-      for (const sheet of sheets) {
-        const base = sheet.name.replace(/[\[\]:*?/\\]/g, '_').trim().replace(/^'+|'+$/g, '').slice(0, 31).replace(/'+$/g, '') || 'Sheet'
-        let name = base
-        for (let suffix = 2; usedNames.has(name.toLowerCase()) || name.toLowerCase() === 'history'; suffix++) {
-          const ending = ' (' + suffix + ')'
-          name = base.slice(0, 31 - ending.length) + ending
-        }
-        usedNames.add(name.toLowerCase())
-        const worksheet = workbook.addWorksheet(name)
-        for (const [column, width] of Object.entries(sheet.widths ?? {})) worksheet.getColumn(column).width = width / 7
-        for (const [row, height] of Object.entries(sheet.heights ?? {})) worksheet.getRow(Number(row)).height = height * 0.75
-        const addresses = new Set([
-          ...Object.keys(sheet.cells), ...Object.keys(sheet.currencies ?? {}), ...Object.keys(sheet.fonts ?? {}),
-          ...Object.keys(sheet.fills ?? {}), ...Object.keys(sheet.alignments ?? {}), ...Object.keys(sheet.rotations ?? {}),
-        ])
-        for (const address of addresses) {
-          const cell = worksheet.getCell(address)
-          const raw = sheet.cells[address]
-          const format = sheet.currencies?.[address]
-          const font = sheet.fonts?.[address]
-          const fill = sheet.fills?.[address]
-          const alignment = sheet.alignments?.[address]
-          if (raw?.startsWith('=')) {
-            const result = display(sheet.cells, address)
-            cell.value = { formula: raw.slice(1), result: result.trim() && Number.isFinite(Number(result)) ? Number(result) : result }
-          } else if (raw !== undefined) {
-            const value = raw.trim()
-            if ((format === 'date' || format === 'time' || format === 'datetime') && formatCell(raw, format) !== raw) {
-              if (format === 'time') {
-                const [hours, minutes, seconds = 0] = (value.split(/[T ]/)[1] ?? value).split(':').map(Number)
-                cell.value = (hours * 3600 + minutes * 60 + seconds) / 86400
-              } else {
-                cell.value = new Date(format === 'date' ? value.slice(0, 10) + 'T00:00:00Z' : value.replace(' ', 'T') + 'Z')
-              }
-            } else {
-              cell.value = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value) && value.replace(/[-.]/g, '').length <= 15
-                ? Number(value) : raw
+          request.onupgradeneeded = () => {
+            if (
+              !request.result.objectStoreNames.contains(
+                "files"
+              )
+            ) {
+              request.result.createObjectStore("files");
             }
-          }
-          if (format && numberStyles[format]) cell.numFmt = numberStyles[format]
-          const rotation = sheet.rotations?.[address]
-          if (alignment || rotation) cell.alignment = { horizontal: alignment, textRotation: rotation ? -rotation : undefined }
-          if (fill) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + fill.slice(1) } }
-          if (font) cell.font = {
-            size: font.size === undefined ? undefined : font.size * 0.75,
-            bold: font.bold, italic: font.italic, underline: font.underline, strike: font.strike,
-            color: font.color ? { argb: 'FF' + font.color.slice(1) } : undefined,
-          }
+          };
+
+          request.onsuccess = () =>
+            resolve(request.result);
+
+          request.onerror = () =>
+            reject(request.error);
+
+          request.onblocked = () =>
+            reject(
+              new Error("File storage is blocked.")
+            );
         }
-      }
-      const buffer = await workbook.xlsx.writeBuffer()
-      downloadFile(new Blob([new Uint8Array(buffer)], {
-        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      }), 'Binhlaig Sheet.xlsx')
+      );
+
+      await new Promise<void>((resolve, reject) => {
+        const transaction = db!.transaction(
+          "files",
+          "readwrite"
+        );
+
+        transaction
+          .objectStore("files")
+          .put(file, "pending-free");
+
+        transaction.oncomplete = () => resolve();
+
+        transaction.onerror = () =>
+          reject(transaction.error);
+
+        transaction.onabort = () =>
+          reject(transaction.error);
+      });
+
+      router.push("/sheets?mode=import");
     } catch {
-      window.alert('Excel ဖိုင် ထုတ်မရပါ။ ထပ်စမ်းကြည့်ပါ။')
+      setError(
+        "File ဖွင့်၍မရပါ။ ထပ်မံကြိုးစားပါ။"
+      );
+    } finally {
+      db?.close();
+
+      importingRef.current = false;
+
+      setImporting(false);
     }
   }
 
-  async function openWorkbook(file: File) {
-    let workbook: Sheet[]
-    try {
-      if (/\.xlsx$/i.test(file.name)) workbook = await readExcel(file)
-      else if (/\.csv$/i.test(file.name)) workbook = readCsv(await file.text(), file.name)
-      else workbook = readWorkbook(await file.text())
-    } catch (error) {
-      window.alert(error instanceof RangeError && error.message === importSizeError
-        ? error.message : 'ဖိုင်ကို ဖွင့်မရပါ။ .binhlaigsheet၊ .xlsx သို့မဟုတ် UTF-8 .csv ဖိုင်ကို ရွေးပါ။')
-      return
-    }
-    if (!window.confirm('ဖိုင်ဖွင့်ပါက လက်ရှိစာရင်းကို အစားထိုးပါမည်။ ဆက်လုပ်မလား။')) return
-    setFormulaDraft(null)
-    setRange(null)
-    setActive(0)
-    setCell('A1')
-    save(workbook)
-    setView("sheet")
-  }
-
-  function closeToolMenu() {
-    const menu = toolbar.current?.querySelector<HTMLDetailsElement>('details[open]')
-    if (!menu) return
-    menu.open = false
-    menu.querySelector('summary')?.focus()
-  }
   return (
-    <main className="binhlaig-workbook">
-      <style>{workbookCss}</style>
-          <input ref={fileInput} type="file" hidden
-            onChange={(event) => {
-              const file = event.currentTarget.files?.[0]
-              event.currentTarget.value = ''
-              if (file) void openWorkbook(file)
-            }} />
-      <header>
-        <span className="brand" aria-hidden="true">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-            <path d="M5 2h10l4 4v16H5z" fill="currentColor" />
-            <path d="M15 2v5h4M8 11h8M8 15h8M12 10v9M8 19h8" stroke="white" />
-          </svg>
-        </span>
-        <div><h1>Binhlaig Sheet</h1><small>ကိုယ်ပိုင်စာရင်း</small></div>
-        <span className="status" role="status">{status}</span>
-      </header>
-      {ready && view === 'start' && <section className="workbook-home">
-        <div className="home-search">
-          <input aria-label="စာရင်းရှာရန်" placeholder="စာရင်း ရှာရန်…" value={homeSearch}
-            onChange={(event) => setHomeSearch(event.target.value)} />
-          <Button type="button" variant="outline" onClick={() => fileInput.current?.click()}>
-            ဖိုင်ဖွင့်ရန်
-          </Button>
-        </div>
-        <div className="template-band">
-          <div className="home-content">
-            <h2>စာရင်းအသစ် စတင်ရန်</h2>
-            <div className="template-grid">
-              <button type="button" className="blank-card" onClick={() => {
-                if (hasSavedWorkbook && !window.confirm('စာရင်းအသစ်စပါက browser ထဲက လက်ရှိစာရင်းကို အစားထိုးပါမည်။ ဆက်လုပ်မလား။')) return
-                save([{ name: 'စာရွက် ၁', cells: {} }])
-                setActive(0)
-                setCell('A1')
-                setRange(null)
-                setFormulaDraft(null)
-                setView('sheet')
-              }}>
-                <span className="blank-preview"><span aria-hidden="true">+</span></span>
-                <strong>စာရင်းအလွတ်</strong>
-              </button>
-              <div className="home-hint">
-                <p>သင့်စာရင်းကို စတင်ဖန်တီးပါ</p>
-                <small>+ ကို နှိပ်ပြီး စာရင်းရေးသွင်းနိုင်ပါသည်။</small>
-                <small>.binhlaigsheet · .xlsx · .csv ဖိုင်များကိုလည်း ဖွင့်နိုင်ပါသည်။</small>
-              </div>
+    <main className="min-h-dvh w-full bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+
+      {/* Header */}
+
+      <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/90 backdrop-blur-xl dark:border-slate-800 dark:bg-slate-950/90">
+
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-4 sm:px-6">
+
+          <div className="flex min-w-0 items-center gap-3">
+
+            <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm">
+              <FileSpreadsheet className="size-6" />
             </div>
-          </div>
-        </div>
-        <div className="home-content recent-area">
-          <h2>နောက်ဆုံးသုံးထားသော စာရင်း</h2>
-          {hasSavedWorkbook && sheets.some((item) => item.name.toLowerCase().includes(homeSearch.toLowerCase())) ?
-            <button type="button" className="recent-card" onClick={() => setView('sheet')}>
-              <span className="recent-preview" aria-hidden="true">
-                <span className="preview-caption">{sheets[0].name}</span>
-                <span className="preview-grid">
-                  {rows.slice(0, 6).flatMap((row) => columns.slice(0, 4).map((column) =>
-                    <span key={column + row} style={{ backgroundColor: sheets[0].fills?.[column + row] }}>
-                      {formatCell(display(sheets[0].cells, column + row), sheets[0].currencies?.[column + row])}
-                    </span>))}
-                </span>
-              </span>
-              <span className="recent-details">
-                <strong>{sheets[0].name}</strong>
-                <small>စာရွက် {sheets.length} ခု · ဤ browser တွင် သိမ်းထားသည်</small>
-              </span>
-            </button> :
-            <p className="home-empty">{hasSavedWorkbook ? 'ရှာဖွေမှုနှင့် ကိုက်ညီသောစာရင်း မရှိပါ။' : 'သိမ်းထားသောစာရင်း မရှိသေးပါ။'}</p>}
-        </div>
-      </section>}
-      {ready && view === 'sheet' && <>
-        <section ref={toolbar} className="toolbar" aria-label="စာရွက် ကိရိယာများ">
-          <ToolMenu label="ဖိုင်">
-            <Button type="button" variant="outline" onClick={() => {
-              closeToolMenu()
-              setRange(null)
-              setFormulaDraft(null)
-              setView('start')
-            }}>အစစာမျက်နှာသို့</Button>
-            <Button type="button" variant="outline" onClick={downloadWorkbook}><FileActionIcon path="M4 3h13l3 3v15H4z M8 3v6h8V3 M8 21v-8h8v8" />ဖိုင်အဖြစ် သိမ်းရန်</Button>
-            <Button type="button" variant="outline" onClick={() => void downloadExcel()}><FileActionIcon path="M5 3h10l4 4v14H5z M14 3v5h5 M8 11h8v7H8z M8 14.5h8 M12 11v7" />Excel (.xlsx) ထုတ်ရန်</Button>
-            <Button type="button" variant="outline" onClick={() => {
-              closeToolMenu()
-              window.print()
-            }}><FileActionIcon path="M7 8V3h10v5 M7 17H4V8h16v9h-3 M7 14h10v7H7z M16 11h1" />လက်ရှိစာရွက် ပုံနှိပ်ရန်</Button>
-            <Button type="button" variant="outline" onClick={() => {
-              closeToolMenu()
-              fileInput.current?.click()
-            }}><FileActionIcon path="M3 19V5h7l2 3h9v3 M3 19l4-8h15l-4 8z" />ဖိုင်ဖွင့်ရန်</Button>
-              <Button type="button" variant="outline" onClick={() => {
-                closeToolMenu()
-                const name = window.prompt('စာရွက် အမည်', sheet.name)?.trim()
-                if (name) save(sheets.map((item, index) => index === active ? { ...item, name } : item))
-              }}><FileActionIcon path="M4 20h4L20 8l-4-4L4 16z M14 6l4 4" />စာရွက် အမည်ပြောင်းရန်</Button>
-          </ToolMenu>
-          <ToolMenu label="ဆဲလ်">
-            <Button type="button" variant="outline" onClick={() => {
-              closeToolMenu()
-              setSizeDialogOpen(true)
-            }}>အကျယ် / အမြင့် ပြောင်းရန်</Button>
-              <Button type="button" variant="outline" onClick={() => {
-                closeToolMenu()
-                editor.current?.focus()
-                editor.current?.select()
-              }}>ဆဲလ် ပြင်ရန်</Button>
-              <Button type="button" variant="outline" onClick={() => {
-                closeToolMenu()
-                if (selectedAddresses.length === 1 || window.confirm('ရွေးထားသော ဆဲလ်များ၏ တန်ဖိုးကို ရှင်းမလား။')) editRange('')
-              }}>ဆဲလ် အချက်အလက် ရှင်းရန်</Button>
-          </ToolMenu>
-              <label className="currency-tool">
-                <span>ဆဲလ်ပုံစံ <small lang="en">Cell format</small></span>
-                <select value={sheet.currencies?.[cell] ?? ''} onChange={(event) => {
-                  const value = event.target.value
-                  if (value === '' || Object.hasOwn(numberFormats, value) || Object.hasOwn(dateFormats, value)) setCellFormat(value as CellFormat | '')
-                }}>
-                  <option value="">ပုံမှန်</option>
-                  <option value="date">ရက်စွဲ (Date)</option>
-                  <option value="time">အချိန် (Time)</option>
-                  <option value="datetime">ရက်စွဲနှင့် အချိန် (Date &amp; Time)</option>
-                  <option value="percent">ရာခိုင်နှုန်း (%)</option>
-                  <option value="MMK">မြန်မာကျပ် (MMK)</option>
-                  <option value="USD">အမေရိကန်ဒေါ်လာ (USD)</option>
-                  <option value="THB">ထိုင်းဘတ် (THB)</option>
-                  <option value="JPY">ဂျပန်ယန်း (JPY)</option>
-                </select>
-              </label>
-          <ToolMenu label="စာလုံး">
-              <div className="font-tools text-style-tools" role="group" aria-label="စာလုံးပုံစံ">
-                <select aria-label="စာလုံးအရွယ်" value={selectedFont?.size ?? 14}
-                  onChange={(event) => setCellFont({ size: Number(event.target.value) })}>
-                  {fontSizes.map((size) => <option key={size} value={size}>{size} px</option>)}
-                </select>
-                {fontToggles.map(({ key, icon, label }) => <Button key={key} type="button" variant="outline"
-                  data-font={key} aria-label={label} title={label} aria-pressed={!!selectedFont?.[key]}
-                  onClick={() => setCellFont({ [key]: !selectedFont?.[key] })}>{icon}</Button>)}
-                <input type="color" aria-label="စာလုံးအရောင်" title="စာလုံးအရောင်"
-                  value={selectedFont?.color ?? '#0f172a'} onChange={(event) => setCellFont({ color: event.target.value })} />
-              </div>
-          </ToolMenu>
-          <ToolMenu label="အရောင်">
-              <div className="font-tools" role="group" aria-label="ဆဲလ် နောက်ခံအရောင်">
-                <label className="cell-fill-label">
-                  ဆဲလ် နောက်ခံအရောင်
-                  <input type="color" value={sheet.fills?.[cell] ?? '#ffffff'}
-                    onChange={(event) => setCellFill(event.target.value)} />
-                </label>
-                <Button type="button" variant="outline" disabled={!selectedAddresses.some((address) => sheet.fills?.[address])}
-                  onClick={() => setCellFill(null)}>နောက်ခံအရောင် ဖယ်ရန်</Button>
-              </div>
-          </ToolMenu>
-          <ToolMenu label="စာသားညှိ">
-              <div className="font-tools alignment-tools" role="group" aria-label="စာသား အလျားလိုက်ညှိရန်">
-                {alignments.map(({ value, label, icon }) => <Button key={value} type="button" variant="outline"
-                  aria-label={label} title={label} aria-pressed={(sheet.alignments?.[cell] ?? 'left') === value}
-                  onClick={() => save(sheets.map((item, index) => index === active
-                    ? { ...item, alignments: { ...item.alignments, ...Object.fromEntries(selectedAddresses.map((address) => [address, value])) } } : item))}>
-                  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
-                    stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d={icon} /></svg>
-                </Button>)}
-              </div>
-              <label className="currency-tool">
-                စာသားလှည့်ရန်
-                <select value={sheet.rotations?.[cell] ?? 0} onChange={(event) => {
-                  const angle = Number(event.target.value)
-                  save(sheets.map((item, index) => index === active
-                    ? { ...item, rotations: { ...item.rotations, ...Object.fromEntries(selectedAddresses.map((address) => [address, angle])) } }
-                    : item))
-                }}>
-                  <option value={0}>ပုံမှန် (0°)</option>
-                  <option value={-45}>ဘယ်လှည့် (−45°)</option>
-                  <option value={45}>ညာလှည့် (45°)</option>
-                  <option value={-90}>ဘယ်လှည့် (−90°)</option>
-                  <option value={90}>ညာလှည့် (90°)</option>
-                </select>
-              </label>
-          </ToolMenu>
-          <ToolMenu label="တွက်ချက်မှု">
-              <div className="font-tools" role="group" aria-label="ဆဲလ် တွက်ချက်ရန်">
-                {operators.map(({ value, label, icon }) => <Button key={value} type="button" variant="outline"
-                  aria-label={label} title={label} aria-pressed={formulaDraft?.operator === value}
-                  onClick={() => {
-                    closeToolMenu()
-                    setRange(null)
-                    setFormulaDraft({ target: formulaDraft?.target ?? cell, operator: value, operands: [] })
-                  }}>
-                  {icon}
-                </Button>)}
-              </div>
-          </ToolMenu>
-          {formulaDraft && !formulaDraft.reviewing && <div className="font-tools">
-            <span role="status">{formulaDraft.target} အတွက် ဆဲလ် {formulaDraft.operands.length} ခု ရွေးထားသည်</span>
-            <Button type="button" variant="outline" disabled={formulaDraft.operands.length < (isAggregate(formulaDraft.operator) ? 1 : 2)}
-              onClick={() => setFormulaDraft({ ...formulaDraft, reviewing: true })}>တွက်ချက်ပုံ ကြည့်ရန်</Button>
-            <Button type="button" variant="outline" onClick={() => setFormulaDraft(null)}>မလုပ်တော့ပါ</Button>
-          </div>}
-          {range && <div className="font-tools" role="group" aria-label="ရွေးထားသော ဆဲလ်များ">
-            <span role="status">{range.start}:{range.end} · {selectedAddresses.length} ဆဲလ်</span>
-            <Button type="button" variant="outline" disabled={selectedAddresses.length < 2} onClick={() => {
-              const value = window.prompt('ရွေးထားသော ဆဲလ်အားလုံးတွင် ထည့်မည့်တန်ဖိုး', raw)
-              if (value !== null) editRange(value)
-            }}>တန်ဖိုးတူ ထည့်ရန်</Button>
-            <Button type="button" variant="outline" disabled={selectedAddresses.length < 3 ||
-              (range.start[0] !== range.end[0] && range.start.slice(1) !== range.end.slice(1))}
-              onClick={fillSeries}>အစဉ်လိုက် ဖြည့်ရန်</Button>
-            <Button type="button" variant="outline" onClick={() => setRange(null)}>ရွေးချယ်မှု ပိတ်ရန်</Button>
-          </div>}
-        </section>
-        <div className="formula">
-          <span>{cell}</span><b aria-hidden="true">ƒx</b>
-          <input ref={editor} aria-label="ဆဲလ်တန်ဖိုး သို့မဟုတ် တွက်ချက်ပုံ" value={raw}
-            placeholder="တန်ဖိုး သို့မဟုတ် =SUM(A1:A10) ထည့်ပါ"
-            onChange={(event) => update({ [cell]: event.target.value })}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                event.preventDefault()
-                move(columns.indexOf(cell[0]), Number(cell.slice(1)) + 1)
-              }
-            }} />
-        </div>
-        <div className="grid">
-          <table aria-label={sheet.name} style={{ width: 42 + columns.reduce((total, column) => total + width(column), 0) }}>
-            <colgroup><col style={{ width: 42 }} />{columns.map((column) => <col key={column} style={{ width: width(column) }} />)}</colgroup>
-            <thead><tr><th aria-label="အတန်း နံပါတ်များ" />{columns.map((column) => <th scope="col" key={column}>{column}{resizeHandle('widths', column, width(column))}</th>)}</tr></thead>
-            <tbody>{rows.map((row) => <tr key={row}>
-              <th scope="row" style={{ height: height(row) }}>{row}{resizeHandle('heights', String(row), height(row))}</th>
-              {columns.map((column, index) => {
-                const address = column + row
-                const formatted = formatCell(display(sheet.cells, address), sheet.currencies?.[address])
-                const font = sheet.fonts?.[address]
-                return <td key={address} data-cell-address={address} className={cell === address && pickerType ? "has-picker" : undefined}><button style={{
-                  height: height(row) - 1,
-                  fontFamily: font?.family ? fontFamilies[font.family] : undefined,
-                  fontSize: font?.size,
-                  color: font?.color,
-                  backgroundColor: sheet.fills?.[address],
-                  textAlign: sheet.alignments?.[address],
-                  fontWeight: font?.bold ? 700 : undefined,
-                  fontStyle: font?.italic ? 'italic' : undefined,
-                  textDecoration: [font?.underline && 'underline', font?.strike && 'line-through'].filter(Boolean).join(' ') || undefined,
-                }} id={address} className={cell === address ? 'selected' : ''}
-                  tabIndex={cell === address ? 0 : -1} aria-pressed={selectedSet.has(address)}
-                  data-range={range && selectedSet.has(address) ? true : undefined}
-                  aria-label={address + ': ' + formatted}
-                  onFocus={() => { if (!formulaDraft && !range) setCell(address) }}
-                  data-operand={formulaDraft?.operands.includes(address) || undefined}
-                  onClick={() => {
-                    if (!formulaDraft) {
-                      setRange(null)
-                      setCell(address)
-                    } else if (address !== formulaDraft.target) {
-                      setFormulaDraft({ ...formulaDraft, operands: formulaDraft.operands.includes(address)
-                        ? formulaDraft.operands.filter((operand) => operand !== address)
-                        : [...formulaDraft.operands, address] })
-                    }
-                  }}
-                  onDoubleClick={() => { if (!formulaDraft && !range) { editor.current?.focus(); editor.current?.select() } }}
-                  onCopy={(event) => { event.clipboardData.setData('text/plain', sheet.cells[address] ?? ''); event.preventDefault() }}
-                  onPaste={(event) => {
-                    event.preventDefault()
-                    const changes: Cells = {}
-                    event.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').slice(0, 101 - row)
-                      .forEach((line, offset) => line.split('\t').slice(0, 26 - index)
-                        .forEach((value, width) => { changes[columns[index + width] + (row + offset)] = value }))
-                    update(changes)
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.ctrlKey || event.metaKey || event.altKey || event.nativeEvent.isComposing) return
-                    const moves: Record<string, [number, number]> = {
-                      ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1],
-                      ArrowDown: [0, 1], Enter: [0, event.shiftKey ? -1 : 1],
-                    }
-                    const delta = moves[event.key]
-                    if (Array.isArray(delta)) {
-                      event.preventDefault()
-                      move(index + delta[0], row + delta[1])
-                    } else if (event.key === 'Delete' || event.key === 'Backspace') {
-                      event.preventDefault()
-                      update({ [address]: '' })
-                    } else if (event.key === 'F2' || event.key.length === 1 && event.key !== ' ') {
-                      event.preventDefault()
-                      if (event.key !== 'F2') update({ [address]: event.key })
-                      editor.current?.focus()
-                    }
-                  }}>{sheet.rotations?.[address] ? <span style={{ display: 'inline-block', transform: `rotate(${sheet.rotations[address]}deg)` }}>{formatted}</span> : formatted}</button>
-                  {cell === address && pickerType && <Button type="button" variant="outline"
-                    className="cell-picker" aria-haspopup="dialog"
-                    aria-label={pickerType === 'time' ? 'အချိန် ရွေးရန်' : 'ရက်စွဲ ရွေးရန်'}
-                    onClick={openDatePicker}>
-                    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
-                      stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                      {pickerType === 'time'
-                        ? <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>
-                        : <><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M7 3v4m10-4v4M3 10h18m-13 5h2m4 0h2" /></>}
-                    </svg>
-                  </Button>}
-                  {cell === address && !formulaDraft && <span className="range-handle"
-                    aria-hidden="true"
-                    onPointerDown={(event) => {
-                      if (!event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return
-                      event.preventDefault()
-                      event.currentTarget.setPointerCapture(event.pointerId)
-                    }}
-                    onPointerMove={(event) => {
-                      if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
-                      const target = document.elementFromPoint(event.clientX, event.clientY)
-                        ?.closest<HTMLElement>('[data-cell-address]')
-                      const end = target?.dataset.cellAddress
-                      if (end && target?.closest('.binhlaig-workbook') === event.currentTarget.closest('.binhlaig-workbook')) {
-                        setRange(end === address ? null : { start: address, end })
-                      }
-                    }} />}
-                </td>
-              })}
-            </tr>)}</tbody>
-          </table>
-        </div>
-        <PrintSheet sheet={sheet} />
-        <Dialog open={sizeDialogOpen} onOpenChange={setSizeDialogOpen}>
-          {sizeDialogOpen && <DialogContent className="sm:max-w-sm">
-            <DialogHeader>
-              <DialogTitle>{cell} · အကျယ် / အမြင့် ပြောင်းရန်</DialogTitle>
-              <DialogDescription>ရွေးထားသော ဆဲလ်၏ ကော်လံနှင့် အတန်း အရွယ်အစားကို pixel ဖြင့် သတ်မှတ်ပါ။</DialogDescription>
-            </DialogHeader>
-            <form className="grid gap-4" onSubmit={(event) => {
-              event.preventDefault()
-              const fields = new FormData(event.currentTarget)
-              const columnWidth = Number(fields.get('columnWidth'))
-              const rowHeight = Number(fields.get('rowHeight'))
-              if (!Number.isInteger(columnWidth) || columnWidth < columnLimits.min || columnWidth > columnLimits.max ||
-                  !Number.isInteger(rowHeight) || rowHeight < rowLimits.min || rowHeight > rowLimits.max) return
-              save(sheets.map((item, index) => index === active ? {
-                ...item,
-                widths: { ...item.widths, [cell[0]]: columnWidth },
-                heights: { ...item.heights, [cell.slice(1)]: rowHeight },
-              } : item))
-              setSizeDialogOpen(false)
-            }}>
-              <label className="grid gap-1">
-                ကော်လံ {cell[0]} အကျယ်
-                <input name="columnWidth" type="number" inputMode="numeric" required {...columnLimits}
-                  defaultValue={Math.round(width(cell[0]))} className="rounded-md border p-2" />
-              </label>
-              <label className="grid gap-1">
-                အတန်း {cell.slice(1)} အမြင့်
-                <input name="rowHeight" type="number" inputMode="numeric" required {...rowLimits}
-                  defaultValue={Math.round(height(Number(cell.slice(1))))} className="rounded-md border p-2" />
-              </label>
-              <div className="flex justify-end gap-2">
-                <Button type="button" variant="outline" onClick={() => setSizeDialogOpen(false)}>မလုပ်တော့ပါ</Button>
-                <Button type="submit" variant="outline">သိမ်းရန်</Button>
-              </div>
-            </form>
-          </DialogContent>}
-        </Dialog>
-        {formulaDraft?.reviewing &&
-          <Dialog open onOpenChange={(open) => { if (!open) setFormulaDraft({ ...formulaDraft, reviewing: false }) }}>
-            <DialogContent className="sm:max-w-sm">
-              <DialogHeader>
-                <DialogTitle>တွက်ချက်ပုံ ထည့်ရန်</DialogTitle>
-                <DialogDescription>အတည်ပြုပြီးလျှင် {formulaDraft.target} ဆဲလ်တွင် သိမ်းပါမည်။</DialogDescription>
-              </DialogHeader>
-              <p className="max-h-40 overflow-auto break-all rounded-md border p-3 font-mono">
-                {formulaDraft.target} ← {draftFormula(formulaDraft)}
+
+            <div className="min-w-0">
+              <h1 className="truncate text-base font-semibold sm:text-lg">
+                Binhlaig Sheet
+              </h1>
+
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Free Edition
               </p>
-              <div className="flex justify-end gap-2">
-                <Button type="button" variant="outline" onClick={() => setFormulaDraft({ ...formulaDraft, reviewing: false })}>ဆက်ရွေးရန်</Button>
-                <Button type="button" variant="outline" onClick={() => {
-                  update({ [formulaDraft.target]: draftFormula(formulaDraft) })
-                  setCell(formulaDraft.target)
-                  setFormulaDraft(null)
-                }}>တွက်ချက်ပုံ ထည့်ရန်</Button>
-              </div>
-            </DialogContent>
-          </Dialog>}
-        <footer aria-label="စာရွက်များ">
-          <Button type="button" variant="outline" aria-label="စာရွက် ထည့်ရန်" onClick={() => {
-            save([...sheets, { name: 'စာရွက် ' + (sheets.length + 1), cells: {} }])
-            setFormulaDraft(null)
-            setRange(null)
-            setActive(sheets.length)
-            setCell('A1')
-          }}>＋</Button>
-          {sheets.map((item, index) => <div className="sheet-tab" key={index} data-active={active === index}>
-            <Button type="button" variant="outline" aria-pressed={active === index}
-              onClick={() => { setFormulaDraft(null); setRange(null); setActive(index); setCell('A1') }}>{item.name}</Button>
-            <Button type="button" variant="outline" className="delete-sheet" disabled={sheets.length === 1}
-              aria-label={item.name + ' ဖျက်ရန်'} aria-haspopup="dialog" title={item.name + ' ဖျက်ရန်'}
-              onClick={() => {
-                setFormulaDraft(null)
-                setDeleteIndex(index)
-                deleteDialog.current?.showModal()
-              }}>
-              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
-                stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5" />
-              </svg>
-            </Button>
-          </div>)}
-        </footer>
-        {pickerType && <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
-          <DialogContent className="sm:max-w-sm max-h-[90dvh] overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle>{cell} · {pickerType === 'date' ? 'ရက်စွဲ ရွေးရန်'
-                : pickerType === 'time' ? 'အချိန် ရွေးရန်' : 'ရက်စွဲနှင့် အချိန် ရွေးရန်'}</DialogTitle>
-              <DialogDescription>ရွေးပြီးလျှင် သိမ်းရန် နှိပ်ပါ။</DialogDescription>
-            </DialogHeader>
-            {pickerType !== 'time' && pickerMonth && <div className="grid gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <Button type="button" variant="outline" onClick={() => shiftPickerMonth(-1)}>အရင်လ</Button>
-                <span aria-live="polite">{pickerMonth.toLocaleDateString('my-MM', { month: 'long', year: 'numeric' })}</span>
-                <Button type="button" variant="outline" onClick={() => shiftPickerMonth(1)}>နောက်လ</Button>
-              </div>
-              <Calendar key={calendarDay(pickerMonth).slice(0, 7)} mode="single" selected={pickerDate}
-                month={pickerMonth} defaultMonth={pickerMonth} hideNavigation
-                onSelect={setPickerDate} className="mx-auto" />
-            </div>}
-            <form className="grid gap-4" onSubmit={(event) => {
-              event.preventDefault()
-              if (pickerType !== 'time' && !pickerDate) return
-              if (pickerType !== 'date' && !pickerTime) return
-              const day = pickerDate ? calendarDay(pickerDate) : ''
-              const value = pickerType === 'time' ? pickerTime
-                : pickerType === 'date' ? day : day + 'T' + pickerTime
-              update({ [cell]: value })
-              setPickerOpen(false)
-            }}>
-              {pickerType !== 'date' && <label className="grid gap-1">
-                အချိန်
-                <input type="time" required step={1} value={pickerTime}
-                  onChange={(event) => setPickerTime(event.target.value)} className="rounded-md border p-2" />
-              </label>}
-              <div className="flex justify-end gap-2">
-                <Button type="button" variant="outline" onClick={() => setPickerOpen(false)}>မလုပ်တော့ပါ</Button>
-                <Button type="submit" variant="outline" disabled={
-                  (pickerType !== 'time' && !pickerDate) || (pickerType !== 'date' && !pickerTime)
-                }>သိမ်းရန်</Button>
-              </div>
-            </form>
-          </DialogContent>
-        </Dialog>}
-        <dialog ref={deleteDialog} className="delete-dialog" aria-labelledby="delete-sheet-title"
-          aria-describedby="delete-sheet-description" onClose={() => setDeleteIndex(null)}>
-          <h2 id="delete-sheet-title">စာရွက်ကို ဖျက်မလား</h2>
-          <p id="delete-sheet-description"><strong>{deleteIndex === null ? '' : sheets[deleteIndex]?.name}</strong> နှင့် အထဲက အချက်အလက်အားလုံးကို ဖျက်မှာလား။</p>
-          <div className="dialog-actions">
-            <Button type="button" variant="outline" autoFocus onClick={() => deleteDialog.current?.close()}>မလုပ်တော့ပါ</Button>
-            <Button type="button" variant="outline" className="confirm-delete" onClick={() => {
-              if (deleteIndex === null || sheets.length === 1) return
-              const remaining = sheets.filter((_, index) => index !== deleteIndex)
-              save(remaining)
-              setRange(null)
-              if (deleteIndex === active) {
-                setActive(Math.min(active, remaining.length - 1))
-                setCell('A1')
-              } else if (deleteIndex < active) {
-                setActive(active - 1)
-              }
-              deleteDialog.current?.close()
-            }}>စာရွက် ဖျက်ရန်</Button>
+            </div>
+
           </div>
-        </dialog>
-      </>}
+
+          <Link
+            href="/office"
+            className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-blue-700"
+          >
+            <BriefcaseBusiness className="size-4" />
+
+            <span>Office</span>
+
+            <ArrowUpRight className="size-3" />
+          </Link>
+
+        </div>
+
+      </header>
+
+      {/* Main Content */}
+
+      <section className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6 sm:py-12">
+
+        {/* Welcome */}
+
+        <div className="mb-7">
+
+          <div className="mb-2 flex items-center gap-2 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+            <FileSpreadsheet className="size-4" />
+
+            FREE WORKSPACE
+          </div>
+
+          <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+            Your workspace
+          </h2>
+
+          <p className="mt-2 text-sm leading-relaxed text-slate-500 dark:text-slate-400">
+            Create and manage your spreadsheets for free.
+          </p>
+
+          <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+            အကောင့်ဖွင့်ရန် မလိုဘဲ ကိုယ်ပိုင်စာရင်းများ
+            အခမဲ့ ရေးသားအသုံးပြုနိုင်ပါသည်။
+          </p>
+
+        </div>
+
+        {/* Workspace Information */}
+
+        <div className="mb-8 grid grid-cols-1 gap-3 sm:grid-cols-2">
+
+          {/* Free Edition */}
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+
+            <div className="flex items-center justify-between">
+
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Workspace
+              </p>
+
+              <ShieldCheck className="size-4 text-emerald-600 dark:text-emerald-400" />
+
+            </div>
+
+            <div className="mt-4 flex items-center gap-3">
+
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                <FileSpreadsheet className="size-5" />
+              </div>
+
+              <div>
+
+                <h3 className="text-base font-semibold">
+                  Free Edition
+                </h3>
+
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  No account required
+                </p>
+
+              </div>
+
+            </div>
+
+          </div>
+
+          {/* Local Storage */}
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+
+            <div className="flex items-center justify-between">
+
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                File Storage
+              </p>
+
+              <HardDrive className="size-4 text-amber-600 dark:text-amber-400" />
+
+            </div>
+
+            <div className="mt-4 flex items-center gap-3">
+
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400">
+                <HardDrive className="size-5" />
+              </div>
+
+              <div>
+
+                <h3 className="text-base font-semibold">
+                  Local Storage
+                </h3>
+
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                  Stored in your browser
+                </p>
+
+              </div>
+
+            </div>
+
+          </div>
+
+        </div>
+
+        {/* Quick Actions */}
+
+        <div className="mb-3 flex items-center justify-between">
+
+          <h2 className="text-sm font-semibold">
+            Quick Actions
+          </h2>
+
+          <span className="text-xs text-slate-400">
+            File management
+          </span>
+
+        </div>
+
+        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+
+          {/* New File */}
+
+          <button
+            type="button"
+            onClick={createNewFile}
+            disabled={importing}
+            className={`${actionClass} disabled:opacity-50`}
+          >
+
+            <div className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400">
+              <FilePlus2 className="size-6" />
+            </div>
+
+            <div className="min-w-0 flex-1">
+
+              <h3 className="text-sm font-semibold">
+                New File
+              </h3>
+
+              <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                စာရင်းအသစ် တည်ဆောက်ရန်
+              </p>
+
+            </div>
+
+            <ChevronRight className="size-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-1" />
+
+          </button>
+
+          <div className="mx-4 border-t border-slate-100 dark:border-slate-800 sm:mx-6" />
+
+          {/* Hidden File Input */}
+
+          <input
+            ref={fileInput}
+            type="file"
+            accept=".binhlaigsheet,.xlsx,.csv"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+
+              event.currentTarget.value = "";
+
+              if (file) {
+                void openLocalFile(file);
+              }
+            }}
+          />
+
+          {/* Open File */}
+
+          <button
+            type="button"
+            disabled={importing}
+            onClick={() => fileInput.current?.click()}
+            className={`${actionClass} disabled:cursor-wait disabled:opacity-60`}
+          >
+
+            <div className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400">
+
+              {importing ? (
+                <Loader2 className="size-6 animate-spin" />
+              ) : (
+                <FolderOpen className="size-6" />
+              )}
+
+            </div>
+
+            <div className="min-w-0 flex-1">
+
+              <h3 className="text-sm font-semibold">
+                {importing
+                  ? "Opening File..."
+                  : "Open File"}
+              </h3>
+
+              <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                PC၊ Tablet သို့မဟုတ် ဖုန်းထဲမှ
+                File ဖွင့်ရန်
+              </p>
+
+              <p className="mt-1 text-[10px] text-slate-400">
+                .binhlaigsheet / .xlsx / .csv
+              </p>
+
+            </div>
+
+            <ChevronRight className="size-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-1" />
+
+          </button>
+
+          <div className="mx-4 border-t border-slate-100 dark:border-slate-800 sm:mx-6" />
+
+          {/* Continue Editing */}
+
+          <Link
+            href="/sheets"
+            className={actionClass}
+          >
+
+            <div className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+              <History className="size-6" />
+            </div>
+
+            <div className="min-w-0 flex-1">
+
+              <h3 className="text-sm font-semibold">
+                Continue Editing
+              </h3>
+
+              <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                နောက်ဆုံးရေးသားထားသော စာရင်းကို
+                ဆက်လက်ပြင်ဆင်ရန်
+              </p>
+
+            </div>
+
+            <ChevronRight className="size-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-1" />
+
+          </Link>
+
+        </div>
+
+        {/* Error Message */}
+
+        {error && (
+          <div
+            role="alert"
+            className="mt-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-600 dark:border-red-900 dark:bg-red-950/30 dark:text-red-400"
+          >
+            {error}
+          </div>
+        )}
+
+        {/* Business Workspace */}
+
+        <div className="mb-3 mt-8">
+          <h2 className="text-sm font-semibold">
+            Business Workspace
+          </h2>
+        </div>
+
+        <Link
+          href="/office"
+          className="group flex items-center gap-4 rounded-xl border border-slate-200 bg-white px-4 py-5 transition-colors hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800 sm:px-6"
+        >
+
+          <div className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400">
+            <BriefcaseBusiness className="size-6" />
+          </div>
+
+          <div className="min-w-0 flex-1">
+
+            <div className="flex flex-wrap items-center gap-2">
+
+              <h3 className="text-sm font-semibold">
+                Binhlaig Office
+              </h3>
+
+              <span className="rounded-md bg-blue-500/10 px-2 py-0.5 text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                Business Edition
+              </span>
+
+            </div>
+
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Account-based database storage
+            </p>
+
+          </div>
+
+          <ArrowUpRight className="size-4 shrink-0 text-slate-400 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
+
+        </Link>
+
+        {/* Footer */}
+
+        <footer className="mt-12 flex flex-col items-center justify-center gap-2 pb-6">
+
+          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+
+            <ShieldCheck className="size-4 text-emerald-600 dark:text-emerald-400" />
+
+            Free to use · No account required
+
+          </div>
+
+          <p className="text-[10px] text-slate-400">
+            Binhlaig Sheet · Free Edition
+          </p>
+
+        </footer>
+
+      </section>
+
     </main>
-  )
-
+  );
 }
-
-function FileActionIcon({ path }: { path: string }) {
-  return <svg aria-hidden="true" className="file-action-icon" width="16" height="16"
-    viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
-    strokeLinecap="round" strokeLinejoin="round">
-    <path d={path} />
-  </svg>
-}
-
-function ToolMenu({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <details name="binhlaig-sheet-tools" className="file-menu"
-      onBlur={(event) => {
-        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
-      }}
-      onKeyDown={(event) => {
-        if (event.key !== 'Escape' || !event.currentTarget.open) return
-        event.currentTarget.open = false
-        event.currentTarget.querySelector('summary')?.focus()
-      }}>
-      <summary>{label} <span aria-hidden="true">▾</span></summary>
-      <div className="file-panel">{children}</div>
-    </details>
-  )
-}
-
-function PrintSheet({ sheet }: { sheet: Sheet }) {
-  let lastRow = 1
-  let lastColumn = 0
-  for (const address of Object.keys(sheet.cells)) {
-    if (!sheet.cells[address] || !cellAddress.test(address)) continue
-    lastRow = Math.max(lastRow, Number(address.slice(1)))
-    lastColumn = Math.max(lastColumn, columns.indexOf(address[0]))
-  }
-
-  // A4 portrait minus two 12 mm margins and the table's left border.
-  const printableWidth = Math.floor((210 - 24) * 96 / 25.4) - 1
-  const columnGroups: { columns: { name: string; width: number }[]; width: number }[] = []
-  let group = { columns: [] as { name: string; width: number }[], width: 0 }
-  for (const name of columns.slice(0, lastColumn + 1)) {
-    const width = sheet.widths?.[name] ?? defaultColumnWidth
-    if (group.columns.length && group.width + width > printableWidth) {
-      columnGroups.push(group)
-      group = { columns: [], width: 0 }
-    }
-    group.columns.push({ name, width })
-    group.width += width
-  }
-  columnGroups.push(group)
-
-  return <article className="print-sheet">
-    {columnGroups.map(({ columns: printColumns, width }) => <section className="print-column-group" key={printColumns[0].name}>
-    <h2>{sheet.name}</h2>
-    <table aria-label={sheet.name} style={{ width: width + 1 }}>
-      <colgroup>{printColumns.map(({ name, width }) => <col key={name} style={{ width }} />)}</colgroup>
-      <tbody>{rows.slice(0, lastRow).map((row) => <tr key={row}>
-        {printColumns.map(({ name: column }) => {
-          const address = column + row
-          const font = sheet.fonts?.[address]
-          return <td key={address} style={{
-            backgroundColor: sheet.fills?.[address],
-            textAlign: sheet.alignments?.[address],
-            color: font?.color,
-            fontFamily: font?.family ? fontFamilies[font.family] : undefined,
-            fontSize: font?.size,
-            fontWeight: font?.bold ? 700 : undefined,
-            fontStyle: font?.italic ? 'italic' : undefined,
-            textDecoration: [font?.underline && 'underline', font?.strike && 'line-through'].filter(Boolean).join(' ') || undefined,
-          }}><div className="print-cell" style={{ height: (sheet.heights?.[row] ?? defaultRowHeight) - 1 }}>
-            <span style={sheet.rotations?.[address] ? { display: 'inline-block', transform: `rotate(${sheet.rotations[address]}deg)` } : undefined}>
-              {formatCell(display(sheet.cells, address), sheet.currencies?.[address])}
-            </span>
-          </div></td>
-        })}
-      </tr>)}</tbody>
-    </table>
-    </section>)}
-  </article>
-}
-
-const workbookCss = `
-.binhlaig-workbook .workbook-home { flex: 1; min-height: 0; overflow: auto; background: white; }
-.binhlaig-workbook .home-search { max-width: 1100px; margin: auto; display: flex; gap: 12px; padding: 20px 24px; }
-.binhlaig-workbook .home-search input { min-width: 0; flex: 1; border: 1px solid #dbe2ed; border-radius: 24px; padding: 12px 20px; background: #f1f5f9; font: inherit; }
-.binhlaig-workbook .home-search button { padding: 10px 16px; border: 1px solid #dbe2ed; border-radius: 8px; background: white; white-space: nowrap; }
-.binhlaig-workbook .template-band { background: #f1f5f9; padding: 24px 0 30px; }
-.binhlaig-workbook .home-content { max-width: 1100px; margin: auto; padding: 0 24px; }
-.binhlaig-workbook .home-content h2 { margin: 0 0 20px; font-size: 17px; font-weight: 600; }
-.binhlaig-workbook .template-grid { display: flex; align-items: center; gap: 32px; }
-.binhlaig-workbook .blank-card { display: grid; gap: 12px; padding: 0; border: 0; background: transparent; text-align: left; font: inherit; }
-.binhlaig-workbook .blank-preview { display: grid; place-items: center; width: 170px; height: 200px; background: white; border: 1px solid #cbd5e1; border-radius: 6px; }
-.binhlaig-workbook .blank-preview span { color: #24446d; font-size: 68px; font-weight: 300; }
-.binhlaig-workbook .blank-card:hover .blank-preview { border-color: #24446d; }
-.binhlaig-workbook .home-hint { line-height: 1.9; }
-.binhlaig-workbook .home-hint small { display: block; color: #64748b; }
-.binhlaig-workbook .recent-area { padding-top: 30px; padding-bottom: 32px; }
-.binhlaig-workbook .recent-card { width: min(280px, 100%); padding: 0; overflow: hidden; background: white; border: 1px solid #cbd5e1; border-radius: 8px; text-align: left; font: inherit; }
-.binhlaig-workbook .recent-card:hover { border-color: #24446d; box-shadow: 0 4px 14px #0f172a12; }
-.binhlaig-workbook .recent-preview { display: block; padding: 20px 12px; height: 190px; background: #f8fafc; overflow: hidden; }
-.binhlaig-workbook .preview-caption { display: block; margin-bottom: 12px; font-size: 12px; }
-.binhlaig-workbook .preview-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid #dbe2ed; border-left: 1px solid #dbe2ed; }
-.binhlaig-workbook .preview-grid span { height: 20px; padding: 2px; border-right: 1px solid #dbe2ed; border-bottom: 1px solid #dbe2ed; overflow: hidden; white-space: nowrap; font-size: 9px; }
-.binhlaig-workbook .recent-details { display: grid; gap: 6px; padding: 14px; border-top: 1px solid #dbe2ed; overflow-wrap: anywhere; }
-.binhlaig-workbook .recent-details small, .binhlaig-workbook .home-empty { color: #64748b; }
-@media (max-width: 600px) {
-  .binhlaig-workbook .template-grid { gap: 16px; align-items: start; }
-  .binhlaig-workbook .blank-preview { width: 130px; height: 160px; }
-  .binhlaig-workbook .home-hint { font-size: 12px; }
-  .binhlaig-workbook .home-content, .binhlaig-workbook .home-search { padding-left: 16px; padding-right: 16px; }
-}
-.binhlaig-workbook .print-sheet { display: none; }
-@media print {
-  @page { size: A4 portrait; margin: 12mm; }
-  body { margin: 0; }
-  .binhlaig-workbook .print-column-group + .print-column-group { break-before: page; }
-  .binhlaig-workbook { display: block !important; height: auto !important; }
-  .binhlaig-workbook > :not(.print-sheet) { display: none !important; }
-  .binhlaig-workbook .print-sheet { display: block; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-  .binhlaig-workbook .print-column-group h2 { margin: 0 0 10px; text-align: center; }
-  .binhlaig-workbook .print-sheet table { margin-inline: auto; table-layout: fixed; border-spacing: 0; border-collapse: separate; border-top: 1px solid #b8c2ce; border-left: 1px solid #b8c2ce; }
-  .binhlaig-workbook .print-sheet tr { break-inside: avoid; }
-  .binhlaig-workbook .print-sheet td { padding: 0; border-right: 1px solid #b8c2ce; border-bottom: 1px solid #b8c2ce; }
-  .binhlaig-workbook .print-cell { padding-inline: 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; align-content: center; }
-}
-
-.binhlaig-workbook * { box-sizing: border-box; }
-
-.binhlaig-workbook { height: 100dvh; display: flex; flex-direction: column; }
-
-.binhlaig-workbook header, .binhlaig-workbook .toolbar, .binhlaig-workbook .formula, .binhlaig-workbook footer { display: flex; align-items: center; gap: 10px; padding: 8px 14px; }
-
-.binhlaig-workbook header { background: #0f172a; color: white; min-height: 65px; }
-
-.binhlaig-workbook h1 { margin: 0; font-size: 18px; }
-
-.binhlaig-workbook small { color: #dbe5f4; }
-
-.binhlaig-workbook .brand { display: grid; place-items: center; background: #fff; color: #0f172a; width: 36px; height: 36px; border-radius: 9px; font-size: 21px; font-weight: 800; }
-
-.binhlaig-workbook .status { margin-left: auto; text-align: right; font-size: 12px; }
-
-.binhlaig-workbook .toolbar, .binhlaig-workbook footer { background: #f0f4fa; overflow-x: auto; flex-shrink: 0; }
-
-.binhlaig-workbook .toolbar button, .binhlaig-workbook footer button { background: white; border: 1px solid #cbd5e1; padding: 7px 11px; border-radius: 6px; white-space: nowrap; }
-
-.binhlaig-workbook footer button[aria-pressed=true] { background: #e0e9f7; border-color: #8299bb; font-weight: 700; }
-
-.binhlaig-workbook .formula { border-block: 1px solid #d5deeb; }
-
-.binhlaig-workbook .formula span { min-width: 45px; text-align: center; }
-
-.binhlaig-workbook .formula input { width: 100%; min-width: 0; border: 1px solid #cbd5e1; padding: 7px; border-radius: 5px; }
-
-.binhlaig-workbook .grid { flex: 1; min-height: 0; overflow: auto; }
-
-.binhlaig-workbook table { border-spacing: 0; table-layout: fixed; width: max-content; }
-
-.binhlaig-workbook th, .binhlaig-workbook td { border-right: 1px solid #dce4ef; border-bottom: 1px solid #dce4ef; padding: 0; }
-
-.binhlaig-workbook th { background: #f1f5fa; font-weight: 500; min-width: 42px; height: 28px; }
-
-.binhlaig-workbook thead th { position: sticky; top: 0; z-index: 2; }
-
-.binhlaig-workbook tbody th, .binhlaig-workbook thead th:first-child { position: sticky; left: 0; z-index: 1; }
-
-.binhlaig-workbook thead th:first-child { z-index: 3; }
-
-.binhlaig-workbook td button { display: block; border: 0; width: 100%; padding: 0 7px; background: white; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-.binhlaig-workbook .cell-fill-label { display: flex; align-items: center; gap: 6px; }
-.binhlaig-workbook .font-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
-
-.binhlaig-workbook .font-tools select, .binhlaig-workbook .font-tools input { font: inherit; color: inherit; background: white; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px; }
-
-.binhlaig-workbook .font-tools input { width: 36px; height: 34px; }
-
-.binhlaig-workbook .font-tools button[aria-pressed=true] { background: #e0e9f7; border-color: #8299bb; }
-
-.binhlaig-workbook .alignment-tools button { display: grid; place-items: center; }
-.binhlaig-workbook .font-tools [data-font=bold] { font-weight: 700; }
-
-.binhlaig-workbook .font-tools [data-font=italic] { font-style: italic; }
-
-@media (any-pointer: coarse) {
-  .binhlaig-workbook .text-style-tools { gap: 8px; }
-  .binhlaig-workbook .text-style-tools button[data-font] {
-    display: inline-grid; place-items: center; min-width: 44px; min-height: 44px;
-    height: auto; padding: 8px; touch-action: manipulation;
-  }
-  .binhlaig-workbook .text-style-tools select,
-  .binhlaig-workbook .text-style-tools input { min-height: 44px; font-size: 16px; }
-  .binhlaig-workbook .text-style-tools input[type=color] { min-width: 44px; }
-}
-.binhlaig-workbook .font-tools [data-font=strike] { text-decoration: line-through; }
-.binhlaig-workbook .font-tools [data-font=underline] { text-decoration: underline; }
-
-.binhlaig-workbook .toolbar { flex-wrap: wrap; position: relative; z-index: 4; overflow: visible; }
-
-.binhlaig-workbook .currency-tool { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-
-.binhlaig-workbook .currency-tool small { color: #475569; }
-
-.binhlaig-workbook .currency-tool select { font: inherit; color: inherit; background: white; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px; max-width: 100%; }
-
-
-
-.binhlaig-workbook .file-menu summary { list-style: none; display: flex; gap: 12px; align-items: center; cursor: pointer; background: #0f172a; color: white; padding: 8px 14px; border-radius: 6px; }
-
-.binhlaig-workbook .file-menu summary::-webkit-details-marker { display: none; }
-
-.binhlaig-workbook .file-panel { position: absolute; top: 100%; left: 14px; width: min(320px, calc(100vw - 28px)); max-height: min(65dvh, 480px); overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 6px; padding: 10px; border: 1px solid #cbd5e1; border-radius: 8px; background: white; box-shadow: 0 8px 24px #0f172a26; }
-
-
-.binhlaig-workbook .file-panel button { display: flex; align-items: center; justify-content: flex-start; gap: 8px; }
-.binhlaig-workbook .file-action-icon { flex-shrink: 0; }
-
-.binhlaig-workbook .sheet-tab { display: flex; flex: 0 0 auto; border: 1px solid #cbd5e1; border-radius: 6px; background: white; overflow: hidden; }
-
-.binhlaig-workbook .sheet-tab[data-active=true] { background: #e0e9f7; border-color: #8299bb; }
-
-.binhlaig-workbook .sheet-tab button { border: 0; border-radius: 0; background: transparent; }
-
-.binhlaig-workbook .sheet-tab .delete-sheet { display: grid; place-items: center; padding: 7px; }
-
-.binhlaig-workbook .delete-sheet:not(:disabled):hover { color: #b91c1c; background: #fef2f2; }
-
-.binhlaig-workbook .delete-dialog { width: min(420px, calc(100% - 32px)); padding: 22px; color: #0f172a; background: white; border: 1px solid #cbd5e1; border-radius: 12px; }
-
-.binhlaig-workbook .delete-dialog::backdrop { background: #0f172a80; }
-
-.binhlaig-workbook .delete-dialog h2 { margin: 0; font-size: 18px; }
-
-.binhlaig-workbook .delete-dialog p { overflow-wrap: anywhere; }
-
-.binhlaig-workbook .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
-
-.binhlaig-workbook .dialog-actions button { border: 1px solid #cbd5e1; border-radius: 6px; padding: 7px 11px; background: white; }
-
-.binhlaig-workbook .dialog-actions .confirm-delete { color: white; background: #b91c1c; border-color: #b91c1c; }
-
-.binhlaig-workbook .delete-sheet:disabled { opacity: .5; cursor: not-allowed; }
-
-.binhlaig-workbook .resize-handle { position: absolute; border: 0; padding: 0; background: transparent; touch-action: none; }
-
-.binhlaig-workbook .resize-handle:hover, .binhlaig-workbook .resize-handle:focus-visible { background: #24446d; }
-
-.binhlaig-workbook .column-resize { inset: 0 0 0 auto; width: 10px; cursor: col-resize; }
-
-.binhlaig-workbook .row-resize { inset: auto 0 0 0; height: 8px; cursor: row-resize; }
-@media (any-pointer: coarse) {
-  .binhlaig-workbook .column-resize { width: 22px; border-right: 2px solid #8299bb; }
-  .binhlaig-workbook .row-resize { height: 16px; border-bottom: 2px solid #8299bb; }
-}
-
-.binhlaig-workbook td[data-cell-address] { position: relative; }
-.binhlaig-workbook .range-handle { position: absolute; right: 0; bottom: 0; width: 13px; height: 13px; z-index: 1; touch-action: none; cursor: crosshair; }
-.binhlaig-workbook .range-handle::after { content: ""; position: absolute; right: 1px; bottom: 1px; width: 7px; height: 7px; background: #2563eb; border: 1px solid white; }
-@media (any-pointer: coarse) { .binhlaig-workbook .range-handle { width: 23px; height: 18px; } }
-
-.binhlaig-workbook td.has-picker .range-handle { right: 27px; }
-.binhlaig-workbook td.has-picker button.selected { padding-right: 29px; }
-
-.binhlaig-workbook td .cell-picker { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 24px; height: 22px; padding: 0; border-radius: 4px; color: #24446d; background: #e7eef9; cursor: pointer; }
-
-.binhlaig-workbook td .cell-picker:hover { background: #d5e0ef; }
-
-.binhlaig-workbook td button[data-operand=true] { box-shadow: inset 0 0 0 2px #2563eb; }
-.binhlaig-workbook td button[data-range=true] { box-shadow: inset 0 0 0 2px #2563eb; }
-.binhlaig-workbook td button.selected { background: #e7eef9; outline: 2px solid #24446d; outline-offset: -2px; }
-
-.binhlaig-workbook { background: #fff; color: #0f172a; font: 14px system-ui, sans-serif; }
-
-`

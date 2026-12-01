@@ -1,23 +1,9 @@
-import { headers } from "next/headers";
-import { redirect } from "next/navigation";
-import { auth, isOfficeAdmin } from "@/lib/auth";
-
-export default async function OfficeLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
-  const session = await auth.api.getSession({
-    headers: await headers(),
-  });
-
-  if (!session) {
-    redirect("/sign-in");
-  }
-
-  if (!isOfficeAdmin(session.user.email)) {
-    redirect("/sign-in?error=unauthorized");
-  }
-
+import { Suspense } from "react";
+import { requireOfficeSession } from "@/lib/session";
+async function ProtectedOffice({ children }: { children: React.ReactNode }) {
+  await requireOfficeSession();
   return <>{children}</>;
+}
+export default function OfficeLayout({ children }: { children: React.ReactNode }) {
+  return <Suspense fallback={<p className="p-6">Loading Office...</p>}><ProtectedOffice>{children}</ProtectedOffice></Suspense>;
 }

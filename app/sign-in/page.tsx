@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { Suspense, useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowRight,
@@ -17,6 +17,10 @@ import { authClient } from "@/lib/auth-client";
 import Link from "next/link";
 
 export default function SignInPage() {
+  return <Suspense fallback={<p>Loading sign in...</p>}><SignInForm /></Suspense>;
+}
+
+function SignInForm() {
   const router = useRouter();
   const params = useSearchParams();
 
@@ -181,15 +185,7 @@ export default function SignInPage() {
               )}
             </button>
           </form>
-          <div className="mt-6 text-center text-sm text-slate-500">
-            Don't have an account?{" "}
-            <Link
-              href="/Sign-up"
-              className="font-semibold text-blue-600 hover:text-blue-700"
-            >
-              Create Account
-            </Link>
-          </div>
+          <p className="mt-6 text-center text-sm text-slate-500">Business access is restricted to the Office administrator. <Link href="/">Free Editor</Link></p>
 
           <div className="mt-6 flex items-center justify-center gap-2 border-t border-slate-100 pt-5 text-xs text-slate-400 dark:border-slate-800">
             <ShieldCheck className="size-4 text-blue-600" />
@@ -198,7 +194,7 @@ export default function SignInPage() {
         </div>
 
         <p className="mt-7 text-center text-xs text-slate-400">
-          © {new Date().getFullYear()} Binhlaig
+          © Binhlaig
         </p>
       </div>
     </main>
