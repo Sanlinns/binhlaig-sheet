@@ -1,6 +1,8 @@
 import { Suspense, type ReactNode } from "react";
 
 import { requireOfficeEdition } from "@/lib/edition-access";
+import { DatabaseUnavailableError } from "@/lib/mongo-diagnostics";
+import OfficeUnavailable from "@/components/office/office-unavailable";
 
 interface LayoutProps {
   children: ReactNode;
@@ -23,7 +25,12 @@ async function ProtectedOffice({
 }: LayoutProps) {
 
   // Better Auth Session & Office Admin Permission
-  await requireOfficeEdition();
+  try {
+    await requireOfficeEdition();
+  } catch (error) {
+    if (error instanceof DatabaseUnavailableError) return <OfficeUnavailable />;
+    throw error; // Preserve authentication redirects and unexpected framework errors.
+  }
 
   return <>{children}</>;
 }

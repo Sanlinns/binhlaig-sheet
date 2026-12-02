@@ -4,14 +4,14 @@ import { createHmac } from "node:crypto";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
-import { auth, isOfficeAdmin } from "@/lib/auth";
+import { getAuth, isOfficeAdmin } from "@/lib/auth";
 
 // ==========================================
 // Office Session
 // ==========================================
 
 export async function requireOfficeSession() {
-  const session = await auth.api.getSession({
+  const session = await (await getAuth()).api.getSession({
     headers: await headers(),
     query: {
       disableCookieCache: true,

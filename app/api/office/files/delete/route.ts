@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { auth, isOfficeAdmin } from "@/lib/auth";
+import { getAuth, isOfficeAdmin } from "@/lib/auth";
 
 import {
   deleteOfficeFile,
@@ -104,7 +104,7 @@ export async function DELETE(
     // 2. Validate Office Session
     // ======================================
 
-    const session = await auth.api.getSession({
+    const session = await (await getAuth()).api.getSession({
       headers: request.headers,
 
       query: {

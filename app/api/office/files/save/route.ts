@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createHmac, randomUUID } from "node:crypto";
-import { auth, isOfficeAdmin } from "@/lib/auth";
+import { getAuth, isOfficeAdmin } from "@/lib/auth";
 
 const isDevelopment =
   process.env.NODE_ENV === "development";
@@ -167,7 +167,7 @@ export async function POST(request: NextRequest) {
     // 2. Better Auth Session
     // ======================================
 
-    const session = await auth.api.getSession({
+    const session = await (await getAuth()).api.getSession({
       headers: request.headers,
 
       query: {

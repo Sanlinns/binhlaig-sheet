@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createHmac } from "node:crypto";
 
-import { auth, isOfficeAdmin } from "@/lib/auth";
+import { getAuth, isOfficeAdmin } from "@/lib/auth";
 
 // ==========================================
 // Configuration
@@ -103,7 +103,7 @@ function isExpiration(
 async function authenticateOffice(
   request: NextRequest
 ) {
-  const session = await auth.api.getSession({
+  const session = await (await getAuth()).api.getSession({
     headers: request.headers,
 
     query: {

@@ -3,20 +3,24 @@ import "server-only";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
-import { auth, isOfficeAdmin } from "@/lib/auth";
+import { getAuth, isOfficeAdmin } from "@/lib/auth";
+import { DatabaseUnavailableError, logDatabaseError } from "@/lib/mongo-diagnostics";
 
 // =====================================
 // Get Current Session
 // =====================================
 
 export async function getEditionSession() {
-  return auth.api.getSession({
-    headers: await headers(),
-
-    query: {
-      disableCookieCache: true,
-    },
-  });
+  const requestHeaders = await headers();
+  try {
+    return await (await getAuth()).api.getSession({
+      headers: requestHeaders,
+      query: { disableCookieCache: true },
+    });
+  } catch (error) {
+    logDatabaseError("edition-session", error);
+    throw new DatabaseUnavailableError();
+  }
 }
 
 // =====================================

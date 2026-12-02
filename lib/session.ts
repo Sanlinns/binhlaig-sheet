@@ -6,8 +6,8 @@ export class OfficeSessionError extends Error {
 }
 export async function verifyOfficeSession() {
   const requestHeaders = await headers();
-  const { auth, isOfficeAdmin } = await import("@/lib/auth");
-  const session = await auth.api.getSession({ headers: requestHeaders, query: { disableCookieCache: true } });
+  const { getAuth, isOfficeAdmin } = await import("@/lib/auth");
+  const session = await (await getAuth()).api.getSession({ headers: requestHeaders, query: { disableCookieCache: true } });
   if (!session) throw new OfficeSessionError(401);
   if (!isOfficeAdmin(session.user.email)) throw new OfficeSessionError(403);
   return session;
