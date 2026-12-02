@@ -1,9 +1,51 @@
-import { Suspense } from "react";
-import { requireOfficeSession } from "@/lib/session";
-async function ProtectedOffice({ children }: { children: React.ReactNode }) {
-  await requireOfficeSession();
+import { Suspense, type ReactNode } from "react";
+
+import { requireOfficeEdition } from "@/lib/edition-access";
+
+interface LayoutProps {
+  children: ReactNode;
+}
+
+export default function OfficeLayout({
+  children,
+}: LayoutProps) {
+  return (
+    <Suspense fallback={<LoadingOffice />}>
+      <ProtectedOffice>
+        {children}
+      </ProtectedOffice>
+    </Suspense>
+  );
+}
+
+async function ProtectedOffice({
+  children,
+}: LayoutProps) {
+
+  // Better Auth Session & Office Admin Permission
+  await requireOfficeEdition();
+
   return <>{children}</>;
 }
-export default function OfficeLayout({ children }: { children: React.ReactNode }) {
-  return <Suspense fallback={<p className="p-6">Loading Office...</p>}><ProtectedOffice>{children}</ProtectedOffice></Suspense>;
+
+function LoadingOffice() {
+  return (
+    <main className="flex min-h-dvh items-center justify-center bg-slate-50 dark:bg-slate-950">
+
+      <div className="flex flex-col items-center gap-4">
+
+        <div className="size-10 animate-spin rounded-full border-4 border-blue-600 border-t-transparent" />
+
+        <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+          Binhlaig Office
+        </h2>
+
+        <p className="text-sm text-slate-500">
+          Checking session...
+        </p>
+
+      </div>
+
+    </main>
+  );
 }

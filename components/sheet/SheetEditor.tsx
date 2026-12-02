@@ -295,14 +295,25 @@ function calendarDay(date: Date): string {
 }
 
 interface SheetEditorProps {
-  mode?: 'local' | 'cloud'
+  mode?: 'local' | 'cloud' | 'shared'
+  shareToken?: string
+  permission?: 'VIEW' | 'EDIT'
   userId?: string
   importMode?: boolean
   initialWorkbook?: { id: string; name: string; revision: number; data: unknown }
 }
 
-export default function SheetEditor({ mode = 'local', userId, importMode = false, initialWorkbook }: SheetEditorProps) {
+export default function SheetEditor(props: SheetEditorProps) {
+  // Remount when switching editions or shared workbooks to avoid retaining a previous draft.
+  const mode = props.mode ?? 'local'
+  return <SheetEditorContent key={JSON.stringify([mode, props.shareToken ?? '', props.initialWorkbook?.id ?? ''])} {...props} mode={mode} />
+}
+
+function SheetEditorContent({ mode = 'local', userId, importMode = false, initialWorkbook, shareToken, permission }: SheetEditorProps) {
   const isCloud = mode === 'cloud'
+  const isShared = mode === 'shared'
+  const isRemote = isCloud || isShared
+  const readOnly = isShared && permission !== 'EDIT'
   const [workbookId, setWorkbookId] = useState<string | null>(null)
   const [workbookName, setWorkbookName] = useState('')
   const [revision, setRevision] = useState(0)
@@ -350,7 +361,7 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
     })
   }
   function openDatePicker() {
-    if (!pickerType) return
+    if (readOnly || !pickerType) return
     const value = raw.trim().replace(' ', 'T')
     const [day, time] = value.split('T')
     const date = /^\d{4}-\d{2}-\d{2}$/.test(day) ? new Date(day + 'T12:00:00') : undefined
@@ -361,7 +372,13 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
     setPickerOpen(true)
   }
   useEffect(() => {
-    if (isCloud && initialWorkbook) {
+    if (isShared && (!shareToken || !/^[A-Za-z0-9_-]{43}$/.test(shareToken) ||
+        (permission !== 'VIEW' && permission !== 'EDIT') || !initialWorkbook)) {
+      setReady(false)
+      setStatus('Shared workbook မရရှိပါ။ Link ကို ပြန်ဖွင့်ပါ။')
+      return
+    }
+    if (isRemote && initialWorkbook) {
       setReady(false)
       try {
         const workbook = readWorkbook(JSON.stringify(initialWorkbook.data))
@@ -374,12 +391,18 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
         setRange(null)
         setFormulaDraft(null)
         changeVersion.current = 0
-        setStatus('Database မှ ဖိုင်ဖွင့်ပြီးပါပြီ')
+        setStatus(isShared ? (readOnly ? 'Shared workbook · View only' : 'Shared workbook · Can edit') : 'Database မှ ဖိုင်ဖွင့်ပြီးပါပြီ')
         setReady(true)
       } catch {
-        setStatus('Database file format မမှန်ပါ။ Office Files သို့ ပြန်သွားပါ။')
+        setStatus(isShared ? 'Shared workbook format မမှန်ပါ။' : 'Database file format မမှန်ပါ။ Office Files သို့ ပြန်သွားပါ။')
         // Never enable Save for an invalid or partially loaded workbook.
       }
+      return
+    }
+    // Shared sessions must never fall back to device storage or import.
+    if (isShared) {
+      setReady(false)
+      setStatus('Shared workbook မရရှိပါ။ Link ကို ပြန်ဖွင့်ပါ။')
       return
     }
     if (importMode) {
@@ -390,7 +413,7 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
 
       // Keep the existing Free Edition draft when the selected file cannot be opened.
       function restoreLocalDraft() {
-        if (isCloud || cancelled) return
+        if (mode !== 'local' || cancelled) return
         try {
           const saved = localStorage.getItem(storageKey)
           if (saved) {
@@ -442,7 +465,7 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
           // Persist the validated Free Edition import before deleting the temporary file.
           // If storage is unavailable, keep the imported workbook open and retain the file.
           let localSaved = false
-          if (!isCloud) {
+          if (mode === 'local') {
             try {
               localStorage.setItem(storageKey, JSON.stringify(workbook))
               localSaved = true
@@ -496,6 +519,7 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
       setStatus('စာရင်းအသစ်')
       return
     }
+    if (mode !== 'local') return
     try {
       const saved = localStorage.getItem(storageKey)
       if (saved) setSheets(JSON.parse(saved))
@@ -505,15 +529,17 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
     } finally {
       setReady(true)
     }
-  }, [isCloud, importMode, initialWorkbook])
+  }, [isCloud, isShared, isRemote, readOnly, importMode, initialWorkbook, shareToken, permission, mode])
 
   function save(workbook: Sheet[]) {
+    if (readOnly || !ready) return
     setSheets(workbook)
     changeVersion.current += 1
-    if (isCloud) {
+    if (isRemote) {
       setStatus('မသိမ်းရသေးပါ')
       return
     }
+    if (mode !== 'local') return
     try {
       localStorage.setItem(storageKey, JSON.stringify(workbook))
       setStatus('ဤစက်တွင် သိမ်းထားသည်')
@@ -523,6 +549,7 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
   }
 
   function resizeHandle(axis: 'widths' | 'heights', key: string, size: number) {
+    if (readOnly) return null
     const horizontal = axis === 'widths'
     const label = horizontal ? 'Column ' + key + ' width' : 'Row ' + key + ' height'
     const { min, max } = horizontal ? columnLimits : rowLimits
@@ -658,8 +685,12 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
   }
 
   async function saveToDatabase(saveAs = false) {
-    if (savingRef.current || !ready) return
-    if (!userId) {
+    if (savingRef.current || !ready || readOnly) return
+    if (isShared) {
+      if (!saveAs) await saveSharedWorkbook()
+      return
+    }
+    if (!isCloud || !userId) {
       window.alert('Session မရှိပါ။ ပြန်လည် Login ဝင်ပါ။')
       return
     }
@@ -698,6 +729,52 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
     } catch (error) {
       setStatus('Database တွင် သိမ်းမရပါ')
       window.alert(error instanceof Error ? error.message : 'စာရင်းသိမ်း၍ မရပါ။')
+    } finally {
+      savingRef.current = false
+      setSaving(false)
+    }
+  }
+
+  async function saveSharedWorkbook() {
+    if (!isShared || readOnly || !ready || savingRef.current) return
+    if (!shareToken || !/^[A-Za-z0-9_-]{43}$/.test(shareToken) || !workbookId) {
+      setStatus('Share link မမှန်ပါ။')
+      return
+    }
+    savingRef.current = true
+    setSaving(true)
+    setStatus('Shared workbook သိမ်းနေသည်…')
+    const savedVersion = changeVersion.current
+    try {
+      const response = await fetch(`/api/share/${encodeURIComponent(shareToken)}`, {
+        method: 'PUT',
+        credentials: 'omit',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(15000),
+        body: JSON.stringify({
+          revision,
+          data: { type: workbookType, version: 1, sheets: sheets.map(item => ({
+            ...item, rotations: item.rotations ?? {}, alignments: item.alignments ?? {},
+            fills: item.fills ?? {}, fonts: item.fonts ?? {}, currencies: item.currencies ?? {},
+            widths: item.widths ?? {}, heights: item.heights ?? {},
+          })) },
+        }),
+      })
+      if (response.status === 409) throw new Error('အခြားသူက စာရင်းကို ပြင်ထားပါသည်။ လက်ရှိပြောင်းလဲမှုများကို မပျောက်စေဘဲ Owner နှင့် ညှိနှိုင်းပါ။')
+      if ([401, 403, 404, 410].includes(response.status)) throw new Error('Share link ပိတ်ထားခြင်း၊ သက်တမ်းကုန်ခြင်း သို့မဟုတ် ပြင်ဆင်ခွင့်မရှိခြင်း ဖြစ်နိုင်ပါသည်။')
+      if (!response.ok) throw new Error(`Shared save failed: HTTP ${response.status}`)
+      const result: unknown = await response.json()
+      if (!isRecord(result) || result.id !== workbookId || typeof result.revision !== 'number' ||
+          !Number.isSafeInteger(result.revision) || result.revision <= revision) {
+        throw new Error('Invalid save response. Database သိမ်းပြီး/မပြီး စစ်ဆေးရန် လိုပါသည်။')
+      }
+      setRevision(result.revision)
+      setStatus(changeVersion.current === savedVersion ? 'Shared workbook သိမ်းပြီးပါပြီ' : 'ပြောင်းလဲမှုအသစ်များ မသိမ်းရသေးပါ')
+    } catch (error) {
+      setStatus('Shared workbook သိမ်းမရပါ · ပြောင်းလဲမှုများ Editor ထဲတွင် ရှိနေပါသည်')
+      window.alert(error instanceof Error ? error.message : 'Shared save failed.')
     } finally {
       savingRef.current = false
       setSaving(false)
@@ -783,6 +860,7 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
   }
 
   async function openWorkbook(file: File) {
+    if (isShared) return
     let workbook: Sheet[]
     try {
       if (/\.xlsx$/i.test(file.name)) workbook = await readExcel(file)
@@ -826,9 +904,9 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
             <path d="M15 2v5h4M8 11h8M8 15h8M12 10v9M8 19h8" stroke="white" />
           </svg>
         </span>
-        <div><h1>{isCloud ? 'Binhlaig Office' : 'Binhlaig Sheet'}</h1><small>{isCloud ? workbookName || 'Business Edition' : 'ကိုယ်ပိုင်စာရင်း'}</small></div>
+        <div><h1>{isRemote ? 'Binhlaig Office' : 'Binhlaig Sheet'}</h1><small>{isShared ? `${workbookName || 'Shared Workbook'} · ${readOnly ? 'View Only' : 'Guest Editor'}` : isCloud ? workbookName || 'Business Edition' : 'ကိုယ်ပိုင်စာရင်း'}</small></div>
         <span className="status" role="status">{status}</span>
-        {ready && (
+        {ready && !isShared && (
           <button
             type="button"
             className="office-save-button"
@@ -839,7 +917,7 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
             {isCloud ? 'Import File' : 'Open File'}
           </button>
         )}
-        {isCloud && (
+        {isRemote && !readOnly && (
           <button
             type="button"
             className="office-save-button"
@@ -852,14 +930,14 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
         )}
       </header>
       {ready && <>
-        <section ref={toolbar} className="toolbar" aria-label="စာရွက် ကိရိယာများ">
+        {!readOnly && <section ref={toolbar} className="toolbar" aria-label="စာရွက် ကိရိယာများ">
           <input ref={fileInput} type="file" accept=".binhlaigsheet,.xlsx,.csv" hidden
             onChange={(event) => {
               const file = event.currentTarget.files?.[0]
               event.currentTarget.value = ''
               if (file) void openWorkbook(file)
             }} />
-          <ToolMenu label="ဖိုင်">
+          {!isShared && <ToolMenu label="ဖိုင်">
             <Button type="button" variant="outline" disabled={saving} onClick={() => {
               if (isCloud) void saveToDatabase()
               else downloadWorkbook()
@@ -882,7 +960,7 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
                 const name = window.prompt('စာရွက် အမည်', sheet.name)?.trim()
                 if (name) save(sheets.map((item, index) => index === active ? { ...item, name } : item))
               }}><FileActionIcon path="M4 20h4L20 8l-4-4L4 16z M14 6l4 4" />စာရွက် အမည်ပြောင်းရန်</Button>
-          </ToolMenu>
+          </ToolMenu>}
           <ToolMenu label="ဆဲလ်">
             <Button type="button" variant="outline" onClick={() => {
               closeToolMenu()
@@ -995,10 +1073,10 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
               onClick={fillSeries}>အစဉ်လိုက် ဖြည့်ရန်</Button>
             <Button type="button" variant="outline" onClick={() => setRange(null)}>ရွေးချယ်မှု ပိတ်ရန်</Button>
           </div>}
-        </section>
+        </section>}
         <div className="formula">
           <span>{cell}</span><b aria-hidden="true">ƒx</b>
-          <input ref={editor} aria-label="ဆဲလ်တန်ဖိုး သို့မဟုတ် တွက်ချက်ပုံ" value={raw}
+          <input ref={editor} aria-label="ဆဲလ်တန်ဖိုး သို့မဟုတ် တွက်ချက်ပုံ" value={raw} readOnly={readOnly}
             placeholder="တန်ဖိုး သို့မဟုတ် =SUM(A1:A10) ထည့်ပါ"
             onChange={(event) => update({ [cell]: event.target.value })}
             onKeyDown={(event) => {
@@ -1048,6 +1126,7 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
                   onCopy={(event) => { event.clipboardData.setData('text/plain', sheet.cells[address] ?? ''); event.preventDefault() }}
                   onPaste={(event) => {
                     event.preventDefault()
+                    if (readOnly) return
                     const changes: Cells = {}
                     event.clipboardData.getData('text/plain').replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').slice(0, 101 - row)
                       .forEach((line, offset) => line.split('\t').slice(0, 26 - index)
@@ -1064,6 +1143,8 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
                     if (Array.isArray(delta)) {
                       event.preventDefault()
                       move(index + delta[0], row + delta[1])
+                    } else if (readOnly) {
+                       return
                     } else if (event.key === 'Delete' || event.key === 'Backspace') {
                       event.preventDefault()
                       update({ [address]: '' })
@@ -1073,7 +1154,7 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
                       editor.current?.focus()
                     }
                   }}>{sheet.rotations?.[address] ? <span style={{ display: 'inline-block', transform: `rotate(${sheet.rotations[address]}deg)` }}>{formatted}</span> : formatted}</button>
-                  {cell === address && pickerType && <Button type="button" variant="outline"
+                  {!readOnly && cell === address && pickerType && <Button type="button" variant="outline"
                     className="cell-picker" aria-haspopup="dialog"
                     aria-label={pickerType === 'time' ? 'အချိန် ရွေးရန်' : 'ရက်စွဲ ရွေးရန်'}
                     onClick={openDatePicker}>
@@ -1164,17 +1245,17 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
             </DialogContent>
           </Dialog>}
         <footer aria-label="စာရွက်များ">
-          <Button type="button" variant="outline" aria-label="စာရွက် ထည့်ရန်" onClick={() => {
+          {!isShared && <Button type="button" variant="outline" aria-label="စာရွက် ထည့်ရန်" onClick={() => {
             save([...sheets, { name: 'စာရွက် ' + (sheets.length + 1), cells: {} }])
             setFormulaDraft(null)
             setRange(null)
             setActive(sheets.length)
             setCell('A1')
-          }}>＋</Button>
+          }}>＋</Button>}
           {sheets.map((item, index) => <div className="sheet-tab" key={index} data-active={active === index}>
             <Button type="button" variant="outline" aria-pressed={active === index}
               onClick={() => { setFormulaDraft(null); setRange(null); setActive(index); setCell('A1') }}>{item.name}</Button>
-            <Button type="button" variant="outline" className="delete-sheet" disabled={sheets.length === 1}
+            {!isShared && <Button type="button" variant="outline" className="delete-sheet" disabled={sheets.length === 1}
               aria-label={item.name + ' ဖျက်ရန်'} aria-haspopup="dialog" title={item.name + ' ဖျက်ရန်'}
               onClick={() => {
                 setFormulaDraft(null)
@@ -1185,7 +1266,7 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
                 stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5" />
               </svg>
-            </Button>
+            </Button>}
           </div>)}
         </footer>
         {pickerType && <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
@@ -1236,7 +1317,7 @@ export default function SheetEditor({ mode = 'local', userId, importMode = false
           <div className="dialog-actions">
             <Button type="button" variant="outline" autoFocus onClick={() => deleteDialog.current?.close()}>မလုပ်တော့ပါ</Button>
             <Button type="button" variant="outline" className="confirm-delete" onClick={() => {
-              if (deleteIndex === null || sheets.length === 1) return
+              if (isShared || deleteIndex === null || sheets.length === 1) return
               const remaining = sheets.filter((_, index) => index !== deleteIndex)
               save(remaining)
               setRange(null)

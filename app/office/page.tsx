@@ -18,8 +18,7 @@ import {
   Monitor,
 } from "lucide-react";
 
-import SignOutButton from "@/components/auth/sign-out-button";
-
+import UserProfile from "@/components/auth/user-profile";
 const actionClass =
   "group flex w-full items-center gap-4 px-4 py-5 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60 sm:px-6";
 
@@ -154,7 +153,7 @@ export default function OfficePage() {
 
           </div>
 
-          <SignOutButton />
+         <UserProfile />
 
         </div>
 
@@ -194,90 +193,6 @@ export default function OfficePage() {
         </div>
 
         {/* =====================================
-            Workspace Information
-        ===================================== */}
-
-        <div className="mb-8 grid grid-cols-1 gap-3 sm:grid-cols-2">
-
-          {/* Workspace Card */}
-
-          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-
-            <div className="flex items-center justify-between">
-
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Workspace
-              </p>
-
-              <ShieldCheck className="size-4 text-emerald-600 dark:text-emerald-400" />
-
-            </div>
-
-            <div className="mt-4 flex items-center gap-3">
-
-              <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-
-                <BriefcaseBusiness className="size-5" />
-
-              </div>
-
-              <div>
-
-                <h3 className="text-base font-semibold">
-                  Business Edition
-                </h3>
-
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Authenticated access
-                </p>
-
-              </div>
-
-            </div>
-
-          </div>
-
-          {/* Storage Card */}
-
-          <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-
-            <div className="flex items-center justify-between">
-
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                File Storage
-              </p>
-
-              <Database className="size-4 text-blue-600 dark:text-blue-400" />
-
-            </div>
-
-            <div className="mt-4 flex items-center gap-3">
-
-              <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400">
-
-                <Database className="size-5" />
-
-              </div>
-
-              <div>
-
-                <h3 className="text-base font-semibold">
-                  PostgreSQL
-                </h3>
-
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Account-based storage
-                </p>
-
-              </div>
-
-            </div>
-
-          </div>
-
-        </div>
-
-        {/* =====================================
             Quick Actions
         ===================================== */}
 
@@ -292,6 +207,9 @@ export default function OfficePage() {
           </span>
 
         </div>
+  
+
+
 
         <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
 
@@ -438,53 +356,6 @@ export default function OfficePage() {
             {error}
           </div>
         )}
-
-        {/* =====================================
-            Other Workspace
-        ===================================== */}
-
-        <div className="mb-3 mt-8">
-
-          <h2 className="text-sm font-semibold">
-            Other Workspace
-          </h2>
-
-        </div>
-
-        <Link
-          href="/sheets"
-          className="group flex items-center gap-4 rounded-xl border border-slate-200 bg-white px-4 py-5 transition-colors hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800 sm:px-6"
-        >
-
-          <div className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-
-            <FileSpreadsheet className="size-6" />
-
-          </div>
-
-          <div className="min-w-0 flex-1">
-
-            <div className="flex flex-wrap items-center gap-2">
-
-              <h3 className="text-sm font-semibold">
-                Binhlaig Sheet
-              </h3>
-
-              <span className="rounded-md bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                Free Edition
-              </span>
-
-            </div>
-
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Local Spreadsheet Editor
-            </p>
-
-          </div>
-
-          <ArrowUpRight className="size-4 shrink-0 text-slate-400 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
-
-        </Link>
 
         {/* =====================================
             Footer
