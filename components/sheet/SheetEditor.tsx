@@ -4,6 +4,12 @@ import { useEffect, useRef, useState, type ReactNode, type PointerEvent } from '
 
 import { Button } from "@/components/ui/button"
 import { saveCloudWorkbook } from '@/lib/workbook-api'
+import SheetLayoutTools, { type MergeMode } from './Sheetlayouttools'
+import {
+  type CellLayout, type CellMergeMap, normalizeRange, getRangeAddresses,
+  findMergedCell, resolveCellAddress, getCellSpan, mergeCells, mergeAcross,
+  unmergeCells, toggleCellLayout, getMergedWidth, calculateTextHeight, validateMerges,
+} from './sheet-layout'
 
 import { Calendar } from "@/components/ui/calendar"
 
@@ -184,7 +190,7 @@ const alignments = [
 ] as const
 type CellAlignment = (typeof alignments)[number]['value']
 
-type Sheet = { name: string; cells: Cells; rotations?: Record<string, number>; alignments?: Record<string, CellAlignment>; fills?: Record<string, string>; fonts?: Record<string, CellFont>; currencies?: Record<string, CellFormat>; widths?: Record<string, number>; heights?: Record<string, number> }
+type Sheet = CellLayout & { name: string; cells: Cells; rotations?: Record<string, number>; alignments?: Record<string, CellAlignment>; fills?: Record<string, string>; fonts?: Record<string, CellFont>; currencies?: Record<string, CellFormat>; widths?: Record<string, number>; heights?: Record<string, number> }
 
 const workbookExtension = '.binhlaigsheet'
 const workbookType = 'binhlaig-sheet'
@@ -215,6 +221,9 @@ function readWorkbook(text: string): Sheet[] {
   for (const sheet of file.sheets) {
     if (!isRecord(sheet) || typeof sheet.name !== 'string' || !sheet.name.trim() ||
         !validMap(sheet.cells, cellAddress, (value) => typeof value === 'string') ||
+        (sheet.merges !== undefined && !validateMerges(sheet.merges)) ||
+        (sheet.wraps !== undefined && !validMap(sheet.wraps, cellAddress, (value) => typeof value === 'boolean')) ||
+        (sheet.textAreas !== undefined && !validMap(sheet.textAreas, cellAddress, (value) => typeof value === 'boolean')) ||
         (sheet.rotations !== undefined && !validMap(sheet.rotations, cellAddress, (value) =>
           typeof value === 'number' && Number.isInteger(value) && Math.abs(value) <= 90)) ||
         (sheet.alignments !== undefined && !validMap(sheet.alignments, cellAddress, (value) => alignments.some((item) => item.value === value))) ||
@@ -226,12 +235,17 @@ function readWorkbook(text: string): Sheet[] {
         (sheet.heights !== undefined && !validMap(sheet.heights, /^(?:[1-9]\d?|100)$/, (value) => typeof value === 'number' && Number.isFinite(value) && value > 0))) {
       throw new Error('Invalid sheet')
     }
+    const checked = sheet as unknown as Sheet
+    for (const merge of Object.values(checked.merges ?? {})) {
+      if (getRangeAddresses(merge.start, merge.end).some(address =>
+        address !== merge.start && !!checked.cells[address])) throw new Error('Covered cell contains data')
+    }
   }
   return file.sheets as Sheet[]
 }
 
 const columnLimits = { min: 48, max: 600 }
-const rowLimits = { min: 24, max: 240 }
+const rowLimits = { min: 24, max: 1200 }
 const defaultColumnWidth = 110
 const defaultRowHeight = 32
 const importSizeError = 'ဖိုင်တွင် A–Z ကော်လံ ၂၆ ခု သို့မဟုတ် အတန်း ၁၀၀ ထက် ပိုနေပါသည်။'
@@ -267,6 +281,25 @@ async function readExcel(file: File): Promise<Sheet[]> {
   if (!workbook.worksheets.length) throw new Error('Empty workbook')
   return workbook.worksheets.map((worksheet) => {
     const cells: Cells = {}
+    const merges: CellMergeMap = {}
+    const wraps: Record<string, boolean> = {}
+    const textAreas: Record<string, boolean> = {}
+    const widths: Record<string, number> = {}
+    const heights: Record<string, number> = {}
+    const model = worksheet.model as unknown as { merges?: string[] }
+    for (const reference of model.merges ?? []) {
+      const [start, end] = reference.replace(/\$/g, '').split(':')
+      if (!cellAddress.test(start) || !end || !cellAddress.test(end)) throw new RangeError(importSizeError)
+      Object.assign(merges, mergeCells(merges, start, end))
+    }
+    for (const [index, column] of (worksheet.columns ?? []).entries()) {
+      if (index >= columns.length) break
+      if (column.width && Number.isFinite(column.width)) widths[columns[index]] = Math.max(columnLimits.min, Math.min(columnLimits.max, Math.round(column.width * 7)))
+    }
+    for (let rowNumber = 1; rowNumber <= Math.min(worksheet.rowCount, rows.length); rowNumber++) {
+      const row = worksheet.getRow(rowNumber)
+      if (row.height && Number.isFinite(row.height)) heights[String(rowNumber)] = Math.max(rowLimits.min, Math.min(rowLimits.max, Math.round(row.height / 0.75)))
+    }
     worksheet.eachRow((row, rowNumber) => {
       row.eachCell((cell, columnNumber) => {
         if (cell.type === ExcelJS.ValueType.Merge) return
@@ -276,9 +309,14 @@ async function readExcel(file: File): Promise<Sheet[]> {
           : cell.formula ? result == null ? '' : typeof result === 'object' && 'error' in result ? result.error : String(result)
           : cell.text
         addImportedCell(cells, rowNumber, columnNumber, text)
+        if (rowNumber <= rows.length && columnNumber <= columns.length) {
+          const address = columns[columnNumber - 1] + rowNumber
+          if (cell.alignment?.wrapText || text.includes('\n')) wraps[address] = true
+          if (text.includes('\n')) textAreas[address] = true
+        }
       })
     })
-    return { name: worksheet.name, cells }
+    return { name: worksheet.name, cells, merges, wraps, textAreas, widths, heights }
   })
 }
 
@@ -336,7 +374,8 @@ function SheetEditorContent({ mode = 'local', userId, importMode = false, initia
   const [pickerTime, setPickerTime] = useState('')
   const deleteDialog = useRef<HTMLDialogElement>(null)
   const [deleteIndex, setDeleteIndex] = useState<number | null>(null)
-  const editor = useRef<HTMLInputElement>(null)
+  const editor = useRef<HTMLInputElement | HTMLTextAreaElement>(null)
+  const [editingArea, setEditingArea] = useState<{ sheet: number; address: string } | null>(null)
   const drag = useRef<{ pointer: number; origin: number; size: number } | null>(null)
   const [resize, setResize] = useState<{ axis: 'widths' | 'heights'; key: string; size: number } | null>(null)
   const sheet = sheets[active]
@@ -344,8 +383,13 @@ function SheetEditorContent({ mode = 'local', userId, importMode = false, initia
     ? resize.size : sheet.widths?.[column] ?? defaultColumnWidth
   const height = (row: number) => resize?.axis === 'heights' && resize.key === String(row)
     ? resize.size : sheet.heights?.[row] ?? defaultRowHeight
-  const selectedAddresses = range ? rangeAddresses(range.start, range.end) : [cell]
+  const rawSelection = range ? rangeAddresses(range.start, range.end) : [cell]
+  const selectedAddresses = [...new Set(rawSelection.map(address => resolveCellAddress(sheet.merges, address)))]
   const selectedSet = new Set(selectedAddresses)
+  const selectionMerged = rawSelection.some(address => !!findMergedCell(sheet.merges, address))
+  const selectionWrapped = selectedAddresses.every(address => !!sheet.wraps?.[address])
+  const selectionTextArea = selectedAddresses.every(address => !!sheet.textAreas?.[address])
+  const multiline = !!sheet.textAreas?.[cell] || (sheet.cells[cell] ?? '').includes('\n')
   const raw = sheet.cells[cell] ?? ''
   const selectedFont = sheet.fonts?.[cell]
   const cellFormat = sheet.currencies?.[cell]
@@ -522,7 +566,7 @@ function SheetEditorContent({ mode = 'local', userId, importMode = false, initia
     if (mode !== 'local') return
     try {
       const saved = localStorage.getItem(storageKey)
-      if (saved) setSheets(JSON.parse(saved))
+      if (saved) setSheets(readWorkbook(JSON.stringify({ type: workbookType, version: 1, sheets: JSON.parse(saved) })))
       setStatus('ဤစက်တွင် သိမ်းထားသည်')
     } catch {
       setStatus('သိမ်းထားသော စာရင်းကို ဖွင့်မရပါ')
@@ -595,20 +639,119 @@ function SheetEditorContent({ mode = 'local', userId, importMode = false, initia
         commit(event.key === 'Home' ? fallback : size + (event.key === increase ? 8 : -8))
       }} />
   }
+  function saveActive(next: Sheet) {
+    save(sheets.map((item, index) => index === active ? next : item))
+  }
+
+  // Grow only, so existing manually resized rows are never reduced automatically.
+  function fitTextRows(next: Sheet, addresses: string[]): Sheet {
+    const heights = { ...next.heights }
+    for (const address of new Set(addresses.map(a => resolveCellAddress(next.merges, a)))) {
+      if (!next.wraps?.[address] && !next.textAreas?.[address] && !next.cells[address]?.includes('\n')) continue
+      const merge = findMergedCell(next.merges, address)
+      const top = merge?.top ?? Number(address.slice(1))
+      const bottom = merge?.bottom ?? top
+      const font = next.fonts?.[address]
+      const text = formatCell(display(next.cells, address), next.currencies?.[address])
+      const required = Math.max(next.textAreas?.[address] ? 96 : defaultRowHeight,
+        calculateTextHeight(text, getMergedWidth(next.merges, address, next.widths, defaultColumnWidth),
+          font?.size ?? 14, font?.family ? fontFamilies[font.family] : 'system-ui, sans-serif'))
+      let available = 0
+      for (let row = top; row <= bottom; row++) available += heights[String(row)] ?? defaultRowHeight
+      let extra = required - available
+      for (let row = bottom; row >= top && extra > 0; row--) {
+        const key = String(row)
+        const old = heights[key] ?? defaultRowHeight
+        const growth = Math.max(0, Math.min(rowLimits.max - old, extra))
+        heights[key] = old + growth
+        extra -= growth
+      }
+    }
+    return { ...next, heights }
+  }
+
+  function applyLayoutMerge(mode: MergeMode) {
+    if (readOnly || !range || formulaDraft) return
+    try {
+      const bounds = normalizeRange(range.start, range.end)
+      if (mode === 'across' && bounds.colSpan < 2) return
+      const merges = mode === 'across'
+        ? mergeAcross(sheet.merges, bounds.start, bounds.end)
+        : mergeCells(sheet.merges, bounds.start, bounds.end)
+      const added = Object.values(merges).filter(item => !sheet.merges?.[item.start])
+      if (!added.length) return
+      // Never silently discard non-anchor values (including formulas).
+      for (const item of added) {
+        if (getRangeAddresses(item.start, item.end).some(address => address !== item.start && !!sheet.cells[address])) {
+          window.alert('ပေါင်းမည့် ဆဲလ်များထဲတွင် စာသား သို့မဟုတ် တန်ဖိုးရှိနေပါသည်။ ပထမဆဲလ်မှလွဲ၍ အခြားဆဲလ်များကို အရင်ရှင်းပါ။')
+          return
+        }
+      }
+      const alignments = { ...sheet.alignments }
+      if (mode === 'center') for (const item of added) alignments[item.start] = 'center'
+      saveActive(fitTextRows({ ...sheet, merges, alignments }, added.map(item => item.start)))
+      setCell(bounds.start)
+      setRange(null)
+      setEditingArea(null)
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'Merge Cells failed')
+    }
+  }
+
+  function applyLayoutUnmerge() {
+    if (readOnly || formulaDraft) return
+    saveActive({ ...sheet, merges: unmergeCells(sheet.merges, rawSelection) })
+    setRange(null)
+    setEditingArea(null)
+  }
+
+  function applyLayoutWrap(enabled: boolean) {
+    if (readOnly || formulaDraft) return
+    const wraps = toggleCellLayout(sheet.wraps, selectedAddresses, enabled)
+    // Text Area cells always wrap.
+    for (const address of selectedAddresses) if (sheet.textAreas?.[address]) wraps[address] = true
+    const next = { ...sheet, wraps }
+    saveActive(enabled ? fitTextRows(next, selectedAddresses) : next)
+  }
+
+  function applyLayoutTextArea(enabled: boolean) {
+    if (readOnly || formulaDraft) return
+    const textAreas = toggleCellLayout(sheet.textAreas, selectedAddresses, enabled)
+    const wraps = enabled ? toggleCellLayout(sheet.wraps, selectedAddresses, true) : sheet.wraps
+    const next = { ...sheet, textAreas, wraps }
+    saveActive(enabled ? fitTextRows(next, selectedAddresses) : next)
+    setEditingArea(null)
+  }
+
+  function focusCellEditor(address = cell) {
+    if (readOnly) return
+    if (sheet.textAreas?.[address] || sheet.cells[address]?.includes('\n')) {
+      setEditingArea({ sheet: active, address })
+    } else {
+      editor.current?.focus()
+      editor.current?.select()
+    }
+  }
+
   function update(changes: Cells) {
+    if (readOnly) return
     const cells = { ...sheet.cells }
+    const changed: string[] = []
     for (const [address, value] of Object.entries(changes)) {
+      // Bulk paste must not overwrite the anchor through a covered coordinate.
+      if (getCellSpan(sheet.merges, address).hidden) continue
       if (value) cells[address] = value
       else delete cells[address]
+      changed.push(address)
     }
-    save(sheets.map((item, index) => index === active ? { ...item, cells } : item))
+    saveActive(fitTextRows({ ...sheet, cells }, changed))
   }
   function editRange(value: string) {
     update(Object.fromEntries(selectedAddresses.map((address) => [address, value])))
   }
 
   function fillSeries() {
-    if (!range || selectedAddresses.length < 3 ||
+    if (selectionMerged || !range || selectedAddresses.length < 3 ||
         (range.start[0] !== range.end[0] && range.start.slice(1) !== range.end.slice(1))) return
     const seeds = selectedAddresses.slice(0, 2).map((address) =>
       (sheet.cells[address] ?? '').trim().replace(/[၀-၉]/g, (digit) => String(digit.charCodeAt(0) - 0x1040)))
@@ -634,7 +777,14 @@ function SheetEditorContent({ mode = 'local', userId, importMode = false, initia
 
   function move(column: number, row: number) {
     setRange(null)
-    const next = columns[Math.max(0, Math.min(25, column))] + Math.max(1, Math.min(100, row))
+    setEditingArea(null)
+    const current = findMergedCell(sheet.merges, cell)
+    if (current) {
+      if (column > current.left && row === current.top) column = current.right + 1
+      if (row > current.top && column === current.left) row = current.bottom + 1
+    }
+    const address = columns[Math.max(0, Math.min(25, column))] + Math.max(1, Math.min(100, row))
+    const next = resolveCellAddress(sheet.merges, address)
     setCell(next)
     document.getElementById(next)?.focus()
   }
@@ -814,8 +964,10 @@ function SheetEditorContent({ mode = 'local', userId, importMode = false, initia
         const addresses = new Set([
           ...Object.keys(sheet.cells), ...Object.keys(sheet.currencies ?? {}), ...Object.keys(sheet.fonts ?? {}),
           ...Object.keys(sheet.fills ?? {}), ...Object.keys(sheet.alignments ?? {}), ...Object.keys(sheet.rotations ?? {}),
+          ...Object.keys(sheet.wraps ?? {}), ...Object.keys(sheet.textAreas ?? {}), ...Object.keys(sheet.merges ?? {}),
         ])
         for (const address of addresses) {
+          if (getCellSpan(sheet.merges, address).hidden) continue
           const cell = worksheet.getCell(address)
           const raw = sheet.cells[address]
           const format = sheet.currencies?.[address]
@@ -835,13 +987,14 @@ function SheetEditorContent({ mode = 'local', userId, importMode = false, initia
                 cell.value = new Date(format === 'date' ? value.slice(0, 10) + 'T00:00:00Z' : value.replace(' ', 'T') + 'Z')
               }
             } else {
-              cell.value = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value) && value.replace(/[-.]/g, '').length <= 15
+              cell.value = !raw.includes('\n') && /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value) && value.replace(/[-.]/g, '').length <= 15
                 ? Number(value) : raw
             }
           }
           if (format && numberStyles[format]) cell.numFmt = numberStyles[format]
           const rotation = sheet.rotations?.[address]
-          if (alignment || rotation) cell.alignment = { horizontal: alignment, textRotation: rotation ? -rotation : undefined }
+          const wrapText = !!sheet.wraps?.[address] || !!sheet.textAreas?.[address] || !!raw?.includes('\n')
+          if (alignment || rotation || wrapText) cell.alignment = { horizontal: alignment, textRotation: rotation ? -rotation : undefined, wrapText, vertical: wrapText ? 'top' : undefined }
           if (fill) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + fill.slice(1) } }
           if (font) cell.font = {
             size: font.size === undefined ? undefined : font.size * 0.75,
@@ -849,6 +1002,7 @@ function SheetEditorContent({ mode = 'local', userId, importMode = false, initia
             color: font.color ? { argb: 'FF' + font.color.slice(1) } : undefined,
           }
         }
+        for (const merge of Object.values(sheet.merges ?? {})) worksheet.mergeCells(merge.start + ':' + merge.end)
       }
       const buffer = await workbook.xlsx.writeBuffer()
       downloadFile(new Blob([new Uint8Array(buffer)], {
@@ -881,6 +1035,7 @@ function SheetEditorContent({ mode = 'local', userId, importMode = false, initia
       setWorkbookName(file.name.replace(/\.[^.]+$/, ''))
       setRevision(0)
     }
+    setEditingArea(null)
     setFormulaDraft(null)
     setRange(null)
     setActive(0)
@@ -968,14 +1123,30 @@ function SheetEditorContent({ mode = 'local', userId, importMode = false, initia
             }}>အကျယ် / အမြင့် ပြောင်းရန်</Button>
               <Button type="button" variant="outline" onClick={() => {
                 closeToolMenu()
-                editor.current?.focus()
-                editor.current?.select()
+                focusCellEditor()
               }}>ဆဲလ် ပြင်ရန်</Button>
               <Button type="button" variant="outline" onClick={() => {
                 closeToolMenu()
                 if (selectedAddresses.length === 1 || window.confirm('ရွေးထားသော ဆဲလ်များ၏ တန်ဖိုးကို ရှင်းမလား။')) editRange('')
               }}>ဆဲလ် အချက်အလက် ရှင်းရန်</Button>
           </ToolMenu>
+          <SheetLayoutTools
+            selectedCount={rawSelection.length}
+            selectedRange={range ? range.start + ':' + range.end : cell}
+            isMerged={selectionMerged}
+            isWrapped={selectionWrapped}
+            isTextArea={selectionTextArea}
+            readOnly={readOnly || !!formulaDraft}
+            onMerge={applyLayoutMerge}
+            onUnmerge={applyLayoutUnmerge}
+            onWrapText={applyLayoutWrap}
+            onTextArea={applyLayoutTextArea}
+            onAutoRowHeight={() => {
+              if (readOnly || formulaDraft) return
+              const wraps = toggleCellLayout(sheet.wraps, selectedAddresses, true)
+              saveActive(fitTextRows({ ...sheet, wraps }, selectedAddresses))
+            }}
+          />
               <label className="currency-tool">
                 <span>ဆဲလ်ပုံစံ <small lang="en">Cell format</small></span>
                 <select value={sheet.currencies?.[cell] ?? ''} onChange={(event) => {
@@ -1076,7 +1247,16 @@ function SheetEditorContent({ mode = 'local', userId, importMode = false, initia
         </section>}
         <div className="formula">
           <span>{cell}</span><b aria-hidden="true">ƒx</b>
-          <input ref={editor} aria-label="ဆဲလ်တန်ဖိုး သို့မဟုတ် တွက်ချက်ပုံ" value={raw} readOnly={readOnly}
+          {multiline ? <textarea ref={node => { editor.current = node }} rows={3}
+            aria-label="စာပိုဒ် ရေးရန်" value={raw} readOnly={readOnly}
+            placeholder="အကြောင်းအရာ ရေးပါ…"
+            onChange={event => update({ [cell]: event.target.value })}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                document.getElementById(cell)?.focus()
+              }
+            }} /> : <input ref={node => { editor.current = node }} aria-label="ဆဲလ်တန်ဖိုး သို့မဟုတ် တွက်ချက်ပုံ" value={raw} readOnly={readOnly}
             placeholder="တန်ဖိုး သို့မဟုတ် =SUM(A1:A10) ထည့်ပါ"
             onChange={(event) => update({ [cell]: event.target.value })}
             onKeyDown={(event) => {
@@ -1084,7 +1264,7 @@ function SheetEditorContent({ mode = 'local', userId, importMode = false, initia
                 event.preventDefault()
                 move(columns.indexOf(cell[0]), Number(cell.slice(1)) + 1)
               }
-            }} />
+            }} />}
         </div>
         <div className="grid">
           <table aria-label={sheet.name} style={{ width: 42 + columns.reduce((total, column) => total + width(column), 0) }}>
@@ -1094,10 +1274,21 @@ function SheetEditorContent({ mode = 'local', userId, importMode = false, initia
               <th scope="row" style={{ height: height(row) }}>{row}{resizeHandle('heights', String(row), height(row))}</th>
               {columns.map((column, index) => {
                 const address = column + row
+                const span = getCellSpan(sheet.merges, address)
+                if (span.hidden) return null
+                const cellHeight = Array.from({ length: span.rowSpan }, (_, offset) => height(row + offset)).reduce((total, value) => total + value, 0) - 1
+                const wrapped = !!sheet.wraps?.[address] || !!sheet.textAreas?.[address] || !!sheet.cells[address]?.includes('\n')
+                const inlineEditing = !readOnly && !formulaDraft && cell === address && editingArea?.sheet === active && editingArea.address === address
                 const formatted = formatCell(display(sheet.cells, address), sheet.currencies?.[address])
                 const font = sheet.fonts?.[address]
-                return <td key={address} data-cell-address={address} className={cell === address && pickerType ? "has-picker" : undefined}><button style={{
-                  height: height(row) - 1,
+                return <td key={address} colSpan={span.colSpan} rowSpan={span.rowSpan} data-cell-address={address} className={cell === address && pickerType ? "has-picker" : undefined}><button style={{
+                  height: cellHeight,
+                  whiteSpace: wrapped ? 'pre-wrap' : undefined,
+                  overflowWrap: wrapped ? 'anywhere' : undefined,
+                  textOverflow: wrapped ? 'clip' : undefined,
+                  alignContent: wrapped ? 'start' : undefined,
+                  lineHeight: wrapped ? 1.6 : undefined,
+                  paddingBlock: wrapped ? 6 : undefined,
                   fontFamily: font?.family ? fontFamilies[font.family] : undefined,
                   fontSize: font?.size,
                   color: font?.color,
@@ -1122,7 +1313,7 @@ function SheetEditorContent({ mode = 'local', userId, importMode = false, initia
                         : [...formulaDraft.operands, address] })
                     }
                   }}
-                  onDoubleClick={() => { if (!formulaDraft && !range) { editor.current?.focus(); editor.current?.select() } }}
+                  onDoubleClick={() => { if (!formulaDraft && !range) focusCellEditor(address) }}
                   onCopy={(event) => { event.clipboardData.setData('text/plain', sheet.cells[address] ?? ''); event.preventDefault() }}
                   onPaste={(event) => {
                     event.preventDefault()
@@ -1151,10 +1342,29 @@ function SheetEditorContent({ mode = 'local', userId, importMode = false, initia
                     } else if (event.key === 'F2' || event.key.length === 1 && event.key !== ' ') {
                       event.preventDefault()
                       if (event.key !== 'F2') update({ [address]: event.key })
-                      editor.current?.focus()
+                      if (sheet.textAreas?.[address]) setEditingArea({ sheet: active, address })
+                      else editor.current?.focus()
                     }
                   }}>{sheet.rotations?.[address] ? <span style={{ display: 'inline-block', transform: `rotate(${sheet.rotations[address]}deg)` }}>{formatted}</span> : formatted}</button>
-                  {!readOnly && cell === address && pickerType && <Button type="button" variant="outline"
+                  {inlineEditing && <textarea
+                    autoFocus
+                    className="inline-cell-textarea"
+                    aria-label={address + ' · Text Area'}
+                    value={sheet.cells[address] ?? ''}
+                    style={{ fontFamily: font?.family ? fontFamilies[font.family] : undefined, fontSize: font?.size, color: font?.color,
+                      backgroundColor: sheet.fills?.[address], fontWeight: font?.bold ? 700 : undefined,
+                      fontStyle: font?.italic ? 'italic' : undefined, textAlign: sheet.alignments?.[address] }}
+                    onChange={event => update({ [address]: event.target.value })}
+                    onBlur={() => setEditingArea(null)}
+                    onKeyDown={event => {
+                      if (event.nativeEvent.isComposing) return
+                      if (event.key === 'Escape' || (event.key === 'Enter' && (event.ctrlKey || event.metaKey))) {
+                        event.preventDefault()
+                        setEditingArea(null)
+                        document.getElementById(address)?.focus()
+                      }
+                    }} />}
+                  {!readOnly && !inlineEditing && cell === address && pickerType && <Button type="button" variant="outline"
                     className="cell-picker" aria-haspopup="dialog"
                     aria-label={pickerType === 'time' ? 'အချိန် ရွေးရန်' : 'ရက်စွဲ ရွေးရန်'}
                     onClick={openDatePicker}>
@@ -1165,7 +1375,7 @@ function SheetEditorContent({ mode = 'local', userId, importMode = false, initia
                         : <><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M7 3v4m10-4v4M3 10h18m-13 5h2m4 0h2" /></>}
                     </svg>
                   </Button>}
-                  {cell === address && !formulaDraft && <span className="range-handle"
+                  {!readOnly && !inlineEditing && cell === address && !formulaDraft && <span className="range-handle"
                     aria-hidden="true"
                     onPointerDown={(event) => {
                       if (!event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return
@@ -1178,7 +1388,8 @@ function SheetEditorContent({ mode = 'local', userId, importMode = false, initia
                         ?.closest<HTMLElement>('[data-cell-address]')
                       const end = target?.dataset.cellAddress
                       if (end && target?.closest('.binhlaig-workbook') === event.currentTarget.closest('.binhlaig-workbook')) {
-                        setRange(end === address ? null : { start: address, end })
+                        const targetMerge = findMergedCell(sheet.merges, end)
+                        setRange(end === address ? null : { start: address, end: targetMerge?.end ?? end })
                       }
                     }} />}
                 </td>
@@ -1254,7 +1465,7 @@ function SheetEditorContent({ mode = 'local', userId, importMode = false, initia
           }}>＋</Button>}
           {sheets.map((item, index) => <div className="sheet-tab" key={index} data-active={active === index}>
             <Button type="button" variant="outline" aria-pressed={active === index}
-              onClick={() => { setFormulaDraft(null); setRange(null); setActive(index); setCell('A1') }}>{item.name}</Button>
+              onClick={() => { setEditingArea(null); setFormulaDraft(null); setRange(null); setActive(index); setCell('A1') }}>{item.name}</Button>
             {!isShared && <Button type="button" variant="outline" className="delete-sheet" disabled={sheets.length === 1}
               aria-label={item.name + ' ဖျက်ရန်'} aria-haspopup="dialog" title={item.name + ' ဖျက်ရန်'}
               onClick={() => {
@@ -1371,13 +1582,20 @@ function PrintSheet({ sheet }: { sheet: Sheet }) {
     lastColumn = Math.max(lastColumn, columns.indexOf(address[0]))
   }
 
+  for (const merge of Object.values(sheet.merges ?? {})) {
+    const bounds = normalizeRange(merge.start, merge.end)
+    lastRow = Math.max(lastRow, bounds.bottom)
+    lastColumn = Math.max(lastColumn, bounds.right)
+  }
+  const hasMerges = Object.keys(sheet.merges ?? {}).length > 0
+
   // A4 portrait minus two 12 mm margins and the table's left border.
   const printableWidth = Math.floor((210 - 24) * 96 / 25.4) - 1
   const columnGroups: { columns: { name: string; width: number }[]; width: number }[] = []
   let group = { columns: [] as { name: string; width: number }[], width: 0 }
   for (const name of columns.slice(0, lastColumn + 1)) {
     const width = sheet.widths?.[name] ?? defaultColumnWidth
-    if (group.columns.length && group.width + width > printableWidth) {
+    if (!hasMerges && group.columns.length && group.width + width > printableWidth) {
       columnGroups.push(group)
       group = { columns: [], width: 0 }
     }
@@ -1389,13 +1607,17 @@ function PrintSheet({ sheet }: { sheet: Sheet }) {
   return <article className="print-sheet">
     {columnGroups.map(({ columns: printColumns, width }) => <section className="print-column-group" key={printColumns[0].name}>
     <h2>{sheet.name}</h2>
-    <table aria-label={sheet.name} style={{ width: width + 1 }}>
+    <table aria-label={sheet.name} style={{ width: width + 1, zoom: hasMerges ? Math.min(1, printableWidth / (width + 1)) : 1 }}> 
       <colgroup>{printColumns.map(({ name, width }) => <col key={name} style={{ width }} />)}</colgroup>
       <tbody>{rows.slice(0, lastRow).map((row) => <tr key={row}>
         {printColumns.map(({ name: column }) => {
           const address = column + row
+          const span = getCellSpan(sheet.merges, address)
+          if (span.hidden) return null
+          const wrapped = !!sheet.wraps?.[address] || !!sheet.textAreas?.[address] || !!sheet.cells[address]?.includes('\n')
+          const cellHeight = Array.from({ length: span.rowSpan }, (_, offset) => sheet.heights?.[String(row + offset)] ?? defaultRowHeight).reduce((sum, value) => sum + value, 0) - 1
           const font = sheet.fonts?.[address]
-          return <td key={address} style={{
+          return <td key={address} colSpan={span.colSpan} rowSpan={span.rowSpan} style={{
             backgroundColor: sheet.fills?.[address],
             textAlign: sheet.alignments?.[address],
             color: font?.color,
@@ -1404,7 +1626,7 @@ function PrintSheet({ sheet }: { sheet: Sheet }) {
             fontWeight: font?.bold ? 700 : undefined,
             fontStyle: font?.italic ? 'italic' : undefined,
             textDecoration: [font?.underline && 'underline', font?.strike && 'line-through'].filter(Boolean).join(' ') || undefined,
-          }}><div className="print-cell" style={{ height: (sheet.heights?.[row] ?? defaultRowHeight) - 1 }}>
+          }}><div className="print-cell" style={wrapped ? { minHeight: cellHeight, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', overflow: 'visible', lineHeight: 1.6, paddingBlock: 6 } : { height: cellHeight }}>
             <span style={sheet.rotations?.[address] ? { display: 'inline-block', transform: `rotate(${sheet.rotations[address]}deg)` } : undefined}>
               {formatCell(display(sheet.cells, address), sheet.currencies?.[address])}
             </span>
@@ -1465,6 +1687,9 @@ const workbookCss = `
 
 .binhlaig-workbook .formula span { min-width: 45px; text-align: center; }
 
+.binhlaig-workbook .formula textarea { width: 100%; min-width: 0; resize: vertical; min-height: 84px; max-height: 35dvh; border: 1px solid #cbd5e1; border-radius: 5px; padding: 8px; line-height: 1.6; font: inherit; }
+.binhlaig-workbook td .inline-cell-textarea { position: absolute; inset: 0; z-index: 2; box-sizing: border-box; width: 100%; height: 100%; resize: none; padding: 6px 7px; border: 2px solid #107c41; border-radius: 0; background: white; color: #0f172a; line-height: 1.6; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; outline: none; }
+@media (any-pointer: coarse) { .binhlaig-workbook .formula textarea, .binhlaig-workbook td .inline-cell-textarea { font-size: 16px; } }
 .binhlaig-workbook .formula input { width: 100%; min-width: 0; border: 1px solid #cbd5e1; padding: 7px; border-radius: 5px; }
 
 .binhlaig-workbook .grid { flex: 1; min-height: 0; overflow: auto; }
